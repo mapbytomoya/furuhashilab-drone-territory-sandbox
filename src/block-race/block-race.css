@@ -33,7 +33,12 @@
   padding: 2px 6px; border-radius: 4px; background: var(--surface-2); color: var(--text-sub); vertical-align: middle;
 }
 .br-stage { font-family: ui-monospace, Menlo, monospace; font-weight: 700; font-size: 12px; color: var(--text-sub); }
-.br-lead { margin: 0 0 10px; font-size: var(--size-caption); color: var(--text-sub); line-height: 1.5; }
+.br-lead { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 10px; }
+.br-lead p { flex: 1; margin: 0; font-size: var(--size-caption); color: var(--text-sub); line-height: 1.5; }
+.br-howto {
+  flex: 0 0 auto; min-height: 36px; padding: 0 12px; border-radius: var(--radius-chip);
+  background: var(--team-a); color: #fff; font-weight: 800; font-size: 13px; box-shadow: 0 2px 0 #1F5E9E;
+}
 
 .br-card { background: var(--surface); border-radius: var(--radius-control); padding: 12px; margin-top: 10px; box-shadow: 0 1px 0 var(--line); }
 

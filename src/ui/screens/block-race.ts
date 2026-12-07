@@ -22,6 +22,7 @@ import type { CellKey, Tile } from "../../block-race/stage";
 import { parseFlightLog } from "../../flightlog";
 import { fmtHM, fmtTimeJa, fmtDateJa } from "../format";
 import "../../block-race/block-race.css";
+import { introSeen, openIntro, resetIntroSeen, showLoading } from "./block-race-intro";
 
 const cfg = BLOCK_RACE_CONFIG;
 
@@ -46,6 +47,8 @@ const timers = new Set<number>();
 
 // 導火線が燃える時間と、ドローンが1マス進む時間（ミリ秒）
 const FUSE_MS = 900;
+// 開いたときのローディング画面の長さ（タップで飛ばせる）
+const LOADING_MS = 1400;
 const STEP_MS = 90;
 
 const TEAM_LABEL: Record<TeamId, string> = { A: "Team A", B: "Team B" };
@@ -618,6 +621,7 @@ function onClick(ev: Event): void {
   if (!el || !root) return;
 
   if (el.matches(".br-back")) { location.hash = "#/home"; return; }
+  if (el.matches(".br-howto")) { openIntro(root, () => {}); return; }
   if (el.matches(".br-win-close")) { (root.querySelector(".br-win") as HTMLElement).hidden = true; return; }
   if (busy) return; // 移動中・爆発待ちは、ほかの操作を受け付けない
   if (el.dataset.team) { ui.team = el.dataset.team as TeamId; ui.selected = null; render(); return; }
@@ -646,6 +650,7 @@ function onClick(ev: Event): void {
   }
   if (el.dataset.ok === "wipe") {
     store.wipe();
+    resetIntroSeen(); // デモを最初からにするときは、遊び方も初回と同じく自動で出す
     ui.confirm = null;
     ui.selected = null;
     render();
@@ -678,7 +683,10 @@ export function mount(parent: HTMLElement, _ctx: RouterContext): void {
       <div class="br-title">BLOCK RACE <span class="br-badge">実験版</span></div>
       <span class="br-stage"></span>
     </header>
-    <p class="br-lead">飛んで稼いだポイントで爆弾を使ってブロックを壊し、先に中央の旗まで道を開いたチームの勝ち。</p>
+    <div class="br-lead">
+      <p>飛んで稼いだポイントで爆弾を使ってブロックを壊し、先に中央の旗まで道を開いたチームの勝ち。</p>
+      <button class="br-howto" aria-label="遊び方を見る">？ 遊び方</button>
+    </div>
     <section class="br-score"></section>
     <section class="br-control br-card"></section>
     <section class="br-board-wrap"></section>
@@ -700,6 +708,11 @@ export function mount(parent: HTMLElement, _ctx: RouterContext): void {
     }
   });
   render();
+
+  // ローディング → 初めてなら遊び方を自動で出す
+  showLoading(root, reducedMotion() ? 300 : LOADING_MS, () => {
+    if (root && !introSeen()) openIntro(root, () => {});
+  });
 }
 
 export function unmount(): void {

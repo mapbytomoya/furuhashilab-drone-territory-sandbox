@@ -1,0 +1,173 @@
+/* Block Race のローディングと遊び方。枠の色・文字は tokens.css、ドット絵の色は sprites.ts。 */
+
+/* ---------------- ローディング ---------------- */
+.bri-loading {
+  position: fixed; inset: 0; z-index: 50;
+  display: flex; align-items: center; justify-content: center;
+  background: #14161C; color: #fff; cursor: pointer;
+  transition: opacity 300ms ease;
+}
+.bri-loading.is-done { opacity: 0; pointer-events: none; }
+.bri-loading-inner { width: min(300px, 80vw); text-align: center; }
+.bri-loading-sky { position: relative; height: 56px; }
+.bri-loading-drone {
+  position: absolute; top: 8px; left: 0; width: 40px; height: 40px;
+  background-size: 100% 100%; image-rendering: pixelated;
+  animation: bri-fly-across 1.6s ease-in-out infinite alternate;
+}
+.bri-loading-drone.is-b { top: 18px; animation-direction: alternate-reverse; animation-duration: 1.9s; }
+@keyframes bri-fly-across {
+  0% { transform: translateX(0) translateY(0); }
+  50% { transform: translateX(calc(min(300px, 80vw) / 2 - 20px)) translateY(-8px); }
+  100% { transform: translateX(calc(min(300px, 80vw) - 40px)) translateY(0); }
+}
+.bri-loading-title {
+  font: 900 44px/1 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .12em;
+  color: #FFE066; text-shadow: 4px 4px 0 #D85A30, 8px 8px 0 #1F5E9E;
+  margin: 8px 0 16px;
+  animation: bri-pop 500ms cubic-bezier(.3,1.6,.5,1);
+}
+.bri-loading-bricks { display: flex; justify-content: center; gap: 2px; margin-bottom: 14px; }
+.bri-loading-bricks i {
+  width: 24px; height: 24px; background-size: 100% 100%; image-rendering: pixelated;
+  animation: bri-brick-bounce 900ms ease-in-out infinite; animation-delay: calc(var(--i) * 90ms);
+}
+@keyframes bri-brick-bounce { 0%, 60%, 100% { transform: translateY(0); } 30% { transform: translateY(-8px); } }
+.bri-loading-bar { height: 10px; border: 2px solid #fff; padding: 1px; }
+.bri-loading-bar span {
+  display: block; height: 100%; width: 0; background: #FFE066;
+  background-image: repeating-linear-gradient(90deg, transparent 0 6px, rgba(0,0,0,.25) 6px 8px);
+  animation: bri-fill linear forwards;
+}
+@keyframes bri-fill { to { width: 100%; } }
+.bri-loading-text { margin-top: 8px; font: 700 13px/1 ui-monospace, Menlo, monospace; letter-spacing: .2em; }
+.bri-loading-text span { animation: bri-blink 800ms steps(2) infinite; }
+@keyframes bri-blink { 50% { opacity: 0; } }
+.bri-loading-tip { margin: 16px 0 0; font-size: 12px; color: #B9C3D1; line-height: 1.5; }
+@keyframes bri-pop { from { transform: scale(.5); opacity: 0; } }
+
+/* ---------------- 遊び方 ---------------- */
+.bri-intro {
+  position: fixed; inset: 0; z-index: 40;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,.6); padding: 16px;
+}
+.bri-card {
+  width: min(380px, 100%); max-height: 94dvh; overflow-y: auto;
+  background: var(--surface); color: var(--text);
+  border-radius: var(--radius-sheet); padding: 16px;
+  border: 4px solid #23262C; box-shadow: 0 6px 0 #23262C;
+  animation: bri-pop 300ms var(--ease-spring);
+}
+.bri-head { display: flex; justify-content: space-between; align-items: center; }
+.bri-step { font: 700 12px/1 ui-monospace, Menlo, monospace; color: var(--text-sub); letter-spacing: .05em; }
+.bri-skip { background: none; color: var(--text-sub); min-height: 36px; padding: 0 4px; font-size: 13px; }
+.bri-stage {
+  margin: 8px 0 12px; padding: 14px; border-radius: 10px;
+  background: #23262C; display: flex; justify-content: center;
+}
+.bri-title { margin: 0 0 6px; font-size: 19px; font-weight: 800; }
+.bri-body { margin: 0; font-size: 14px; line-height: 1.65; color: var(--text); min-height: 5.5em; }
+.bri-body .num { font-family: var(--font-num); font-size: 1.1em; }
+.bri-dots { display: flex; justify-content: center; gap: 6px; margin: 14px 0 10px; }
+.bri-dots i { width: 8px; height: 8px; background: var(--surface-2); border-radius: 1px; }
+.bri-dots i.is-on { background: var(--team-a); width: 18px; }
+.bri-nav { display: grid; grid-template-columns: 1fr 1.4fr; gap: 8px; }
+.bri-nav button {
+  min-height: var(--tap); border-radius: 12px; font-weight: 800; font-size: 16px;
+  background: var(--surface-2); color: var(--text);
+}
+.bri-nav .bri-next { background: var(--team-a); color: #fff; box-shadow: 0 3px 0 #1F5E9E; }
+.bri-nav button:disabled { opacity: .4; }
+.bri-nav button:active { transform: translateY(2px); box-shadow: none; }
+
+/* 場面：マスを並べ、その上に動く絵を重ねる */
+.bri-scene { position: relative; display: grid; width: 100%; max-width: 280px; }
+.bri-scene.s3 { max-width: 150px; }
+.bri-scene.s4 { max-width: 170px; }
+.bri-scene > i { display: block; aspect-ratio: 1; background-size: 100% 100%; image-rendering: pixelated; }
+.bri-obj {
+  position: absolute; background-size: 100% 100%; image-rendering: pixelated;
+  animation-duration: 3.2s; animation-iteration-count: infinite; animation-fill-mode: both;
+}
+.bri-obj b {
+  position: absolute; left: 50%; top: -30%; transform: translateX(-50%);
+  font: 900 12px/1 ui-monospace, Menlo, monospace; color: #FFE066; white-space: nowrap;
+  text-shadow: 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000;
+}
+
+/* 1：ドローンが飛ぶとコイン（ポイント）が出る */
+.s1-drone { animation-name: s1-fly; animation-timing-function: ease-in-out; z-index: 2; }
+@keyframes s1-fly { 0% { transform: translateX(0) translateY(0); } 50% { transform: translateX(200%) translateY(-10%); } 85%, 100% { transform: translateX(400%) translateY(0); } }
+.s1-coin { animation-name: s1-coin; opacity: 0; transform: scale(.4); }
+.s1-coin.d1 { animation-delay: .35s; }
+.s1-coin.d2 { animation-delay: .9s; }
+.s1-coin.d3 { animation-delay: 1.45s; }
+@keyframes s1-coin {
+  0% { opacity: 0; transform: translateY(20%) scale(.4); }
+  10% { opacity: 1; transform: translateY(-35%) scale(.75); }
+  20%, 60% { opacity: 1; transform: translateY(-10%) scale(.6); }
+  75%, 100% { opacity: 0; transform: translateY(-70%) scale(.5); }
+}
+
+/* 2：ブロックをタップ → ドローンが隣へ移動 → 爆弾 */
+.s2-tap { border: 3px solid #fff; border-radius: 50%; animation-name: s2-tap; }
+@keyframes s2-tap { 0% { transform: scale(.3); opacity: 0; } 6% { opacity: 1; } 22% { transform: scale(1.2); opacity: 0; } 100% { opacity: 0; } }
+.s2-drone { animation-name: s2-walk; z-index: 2; }
+@keyframes s2-walk {
+  0%, 22% { transform: translateX(0) translateY(0); }
+  35% { transform: translateX(100%) translateY(-6%); }
+  48%, 100% { transform: translateX(200%) translateY(-6%); }
+}
+.s2-bomb { animation-name: s2-bomb; transform-origin: 50% 90%; }
+@keyframes s2-bomb {
+  0%, 52% { opacity: 0; transform: translateY(-60%) scale(.7); }
+  60% { opacity: 1; transform: translateY(0) scale(1); }
+  70%, 80% { transform: scale(1.1, .9); }
+  75%, 92% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; }
+}
+
+/* 3：爆風が十字に広がり、レンガが道に変わる */
+.s3-bomb { animation-name: s3-bomb; z-index: 1; }
+@keyframes s3-bomb { 0% { opacity: 0; transform: translateY(-50%); } 8%, 30% { opacity: 1; transform: none; } 20% { transform: scale(1.15); } 34%, 100% { opacity: 0; } }
+.s3-brick { animation-name: s3-brick; }
+@keyframes s3-brick { 0%, 34% { opacity: 1; transform: none; } 42%, 100% { opacity: 0; transform: scale(.6) rotate(20deg); } }
+.s3-flame { animation-name: s3-flame; z-index: 2; }
+.s3-flame.is-center { z-index: 3; }
+@keyframes s3-flame { 0%, 32% { opacity: 0; transform: scale(.2); } 40% { opacity: 1; transform: scale(1.35); } 58% { opacity: 1; transform: scale(1.2); } 70%, 100% { opacity: 0; transform: scale(1.4); } }
+.s3-cost { animation-name: s3-cost; z-index: 4; }
+.s3-cost b { color: #fff; }
+@keyframes s3-cost { 0%, 40% { opacity: 0; transform: none; } 48%, 80% { opacity: 1; transform: translateY(-20%); } 100% { opacity: 0; transform: translateY(-50%); } }
+
+/* 4：壊したブロックからコインが出る */
+.s4-brick { animation-name: s3-brick; }
+.s4-flame { animation-name: s3-flame; z-index: 2; }
+.s4-coin { animation-name: s4-coin; z-index: 3; }
+@keyframes s4-coin {
+  0%, 40% { opacity: 0; transform: translateY(30%) scale(.3); }
+  52% { opacity: 1; transform: translateY(-40%) scale(.9); }
+  62%, 85% { opacity: 1; transform: translateY(0) scale(.75); }
+  100% { opacity: 0; transform: translateY(-60%) scale(.5); }
+}
+
+/* 5：ブロックを順に壊して旗まで道が開く → GOAL */
+.s5-brick { animation-name: s5-brick; }
+.s5-brick.b1 { animation-name: s5-brick1; }
+.s5-brick.b2 { animation-name: s5-brick2; }
+@keyframes s5-brick1 { 0%, 18% { opacity: 1; transform: none; } 26%, 100% { opacity: 0; transform: scale(.5); } }
+@keyframes s5-brick2 { 0%, 40% { opacity: 1; transform: none; } 48%, 100% { opacity: 0; transform: scale(.5); } }
+.s5-drone { animation-name: s5-drone; z-index: 2; }
+@keyframes s5-drone {
+  0%, 22% { transform: translateX(0); }
+  32%, 44% { transform: translateX(100%) translateY(-6%); }
+  56%, 100% { transform: translateX(200%) translateY(-6%); }
+}
+.s5-goal { animation-name: s5-goal; z-index: 3; }
+.s5-goal b { font-size: 14px; top: -45%; }
+@keyframes s5-goal { 0%, 56% { opacity: 0; transform: scale(.4); } 64% { opacity: 1; transform: scale(1.3); } 70%, 92% { opacity: 1; transform: scale(1); } 100% { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .bri-loading *, .bri-card, .bri-obj { animation: none !important; }
+  .bri-loading-bar span { width: 100%; }
+}
