@@ -36,6 +36,25 @@ npm run dev
 - 既存の陣取りからは「メニュー → Block Race（実験版）を試す」でも開ける
 - iPhone で試すときは既存と同じく `npm run tunnel`（`docs/iphone-testing.md`）
 
+### ゼミのメンバーに試してもらう（個人の fork の GitHub Pages）
+
+研究室のリポジトリの GitHub Pages は本番公開用（`docs/iphone-testing.md` 方法 B）なので使わない。
+提案者の**個人の fork** にだけ公開している。研究室のリポジトリ・main・Vercel の公開環境には何もしない。
+
+- 公開先：`https://<自分のID>.github.io/furuhashilab-drone-territory-sandbox/#/block-race`
+- サーバーは無い（静的サイト）。データは各自のスマホの中（`localStorage`）だけで、人どうしでは共有されない
+- 更新のしかた（experiment/block-race でコミットしてから）：
+
+```bash
+git push fork experiment/block-race          # ソースも fork に置いておく
+bash scripts/publish-block-race-demo.sh      # ビルドして fork の gh-pages に公開（1〜2分で反映）
+```
+
+- 初回だけ：fork を作って `git remote add fork https://github.com/<自分のID>/furuhashilab-drone-territory-sandbox.git`。
+  `gh-pages` ブランチを push すると、fork の Pages が自動で有効になる
+- スクリプトは、push 先が研究室（furuhashilab）のときと、コミットしていない変更があるときは止まる
+- 公開をやめるとき：fork の Settings → Pages で止めるか、fork ごと削除する
+
 ### デモの流れ（ミーティング用・約3分）
 
 0. 開くと短いローディング画面（タップで飛ばせる）。初めてのときは続けて**遊び方**（5ページ・ドット絵のアニメーションつき）が出る。あとから見るときは上の「？ 遊び方」ボタン。最初から見せ直したいときは「デモデータをすべて消す」で初回の状態に戻る
