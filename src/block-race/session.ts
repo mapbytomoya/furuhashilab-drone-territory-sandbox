@@ -37,7 +37,8 @@ function buildRun(data: RaceData, earns: EarnEvent[], config: BlockRaceConfig, i
   const stage = getStage(run.stage_id);
   const runEarns = earns.filter((e) => inWindow(e.created_at, run.started_at, next));
   const runBreaks = data.breaks.filter((b) => b.run_id === run.id);
-  const state = replayRace(stage, config, runEarns, runBreaks, data.roster);
+  // ドロップの出る場所はステージごとに変える（種＝ステージ ID）
+  const state = replayRace(stage, config, runEarns, runBreaks, data.roster, run.id);
   const routes = {} as Record<TeamId, RouteResult>;
   const initialCost = {} as Record<TeamId, number>;
   for (const t of TEAM_IDS) {
@@ -53,7 +54,7 @@ export function buildSession(data: RaceData, config: BlockRaceConfig): SessionVi
 
   // 個人の通算：全ステージの破壊と、全部の飛行ログを足す
   const lifetime: Record<string, PlayerStats> = {};
-  for (const p of data.roster) lifetime[p.id] = { flights: 0, flightMinutes: 0, earned: 0, spent: 0, broken: 0 };
+  for (const p of data.roster) lifetime[p.id] = { flights: 0, flightMinutes: 0, earned: 0, spent: 0, broken: 0, picked: 0 };
   for (const e of earns) {
     const s = lifetime[e.player_id];
     if (!s) continue;
@@ -66,6 +67,7 @@ export function buildSession(data: RaceData, config: BlockRaceConfig): SessionVi
       if (!lifetime[id]) continue;
       lifetime[id].spent += ps.spent;
       lifetime[id].broken += ps.broken;
+      lifetime[id].picked += ps.picked;
     }
   }
 

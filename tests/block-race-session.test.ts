@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // Block Race（実験版）：既存のポイント計算の再利用、端末内保存、画面の通しのテスト。
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { BLOCK_RACE_CONFIG, DEMO_ROSTER } from "../src/block-race/config";
 import { cheapestRoute } from "../src/block-race/engine";
 import { currentMultiplier, minutesForPoints, toEarnEvents } from "../src/block-race/points";
@@ -13,7 +14,8 @@ import * as blockRace from "../src/ui/screens/block-race";
 import * as menu from "../src/ui/screens/menu";
 import { joinTeam, reset as resetMe, setDisplayName } from "../src/store/me";
 
-const cfg = BLOCK_RACE_CONFIG;
+// 決まった点数を確かめるテストでは、ドロップを切った設定で集計する
+const cfg = { ...BLOCK_RACE_CONFIG, dropChance: 0 };
 
 function log(id: string, user: string, team: "A" | "B", day: string, minutes: number, created: string): RaceLog {
   const start = `${day}T01:00:00.000Z`;
@@ -112,29 +114,40 @@ describe("画面（#/block-race）", () => {
   function pointsOf(team: "A" | "B"): number {
     return Number(document.querySelector(`.br-team-${team} .br-team-points .num`)!.textContent);
   }
+  /** 画面と同じ設定（ドロップあり）で、保存データから今の状態を作る */
+  function liveState() {
+    return buildSession(new RaceStore().load(), BLOCK_RACE_CONFIG).current.state;
+  }
+  const cell = (k: string) => document.querySelector(`.br-cell[data-key="${k}"]`) as HTMLElement;
 
-  it("飛行を記録 → 光ったブロックを2回タップ → 爆弾が爆発して破壊 → ポイントが減る", () => {
+  it("ブロックをタップ → ドローンが隣へ移動 → 爆弾を置く → 爆発して壊れる", () => {
     vi.useFakeTimers();
     blockRace.mount(document.body, ctx);
-    expect(pointsOf("A")).toBe(0);
     (document.querySelector('[data-min="15"]') as HTMLElement).click();
     expect(pointsOf("A")).toBe(15);
 
-    const cell = () => document.querySelector('.br-cell[data-key="0,2"]') as HTMLElement;
-    expect(cell().classList.contains("is-breakable")).toBe(true);
-    cell().click(); // 選ぶ
-    cell().click(); // 爆弾を置く
-    // 導火線が燃えている間は、まだ壊れていない（爆弾が置かれている）
-    expect(document.querySelector(".br-bomb")).not.toBeNull();
-    expect(pointsOf("A")).toBe(15);
-    cell().click(); // 爆発待ちの連打は受け付けない（二重に置かない）
-    expect(document.querySelectorAll(".br-bomb")).toHaveLength(1);
+    // 基地(0,0)にいるドローンが、(0,2) の隣の安全地帯(0,1)まで動く
+    expect(cell("0,2").classList.contains("is-breakable")).toBe(true);
+    cell("0,2").click();
+    vi.advanceTimersByTime(300);
+    expect(new RaceStore().load().runs[0].drones?.A).toBe("0,1");
+    expect(cell("0,2").classList.contains("is-blast")).toBe(true); // ここで置けば壊れる
 
-    vi.advanceTimersByTime(600);
+    const btn = document.querySelector(".br-bomb-btn") as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+    btn.click();
+    expect(document.querySelector(".br-bomb")).not.toBeNull(); // 導火線が燃えている
+    expect(pointsOf("A")).toBe(15);
+    (document.querySelector(".br-bomb-btn") as HTMLElement).click(); // 連打しても二重に置かない
+
+    vi.advanceTimersByTime(1000);
     expect(document.querySelector(".br-bomb")).toBeNull();
-    expect(document.querySelector(".br-fx .br-blast")).not.toBeNull();
-    expect(pointsOf("A")).toBe(15 - cfg.blockCost.brick);
-    expect(cell().classList.contains("open-A")).toBe(true);
+    expect(document.querySelector(".br-flame")).not.toBeNull();
+    const st = liveState();
+    expect(st.teams.A.spent).toBe(BLOCK_RACE_CONFIG.blockCost.brick);
+    expect(st.opened["0,2"].team).toBe("A");
+    expect(pointsOf("A")).toBe(st.teams.A.points); // ドロップが出ていればその分も入っている
+    expect(cell("0,2").classList.contains("open-A")).toBe(true);
     blockRace.unmount();
     vi.useRealTimers();
   });
@@ -146,6 +159,67 @@ describe("画面（#/block-race）", () => {
     expect(pointsOf("B")).toBe(20); // 3人チームなので ×4/3
     expect(pointsOf("A")).toBe(0);
     blockRace.unmount();
+  });
+
+  it("本番設定（allowDemoFlights=false）では「＋N分」ボタンが出ない（不正防止）", () => {
+    BLOCK_RACE_CONFIG.allowDemoFlights = false;
+    try {
+      blockRace.mount(document.body, ctx);
+      expect(document.querySelector("[data-min]")).toBeNull();
+      expect(document.querySelector(".br-file-input")).not.toBeNull();
+      blockRace.unmount();
+    } finally {
+      BLOCK_RACE_CONFIG.allowDemoFlights = true;
+    }
+  });
+
+  it("飛行ログを複数まとめて登録でき、登録できないものはスキップして知らせる", async () => {
+    blockRace.mount(document.body, ctx);
+    expect((document.querySelector(".br-file-input") as HTMLInputElement).multiple).toBe(true);
+    const gpx = readFileSync("tests/fixtures/synthetic_normal.gpx");
+    const files = [
+      new File([gpx], "a.gpx"),
+      new File([gpx], "a-copy.gpx"),           // 同じ中身 → 重複
+      new File(["not a log"], "broken.txt"),   // 読めない
+    ];
+    await blockRace.importFiles(files);
+    const st = liveState();
+    expect(st.teams.A.earned).toBeGreaterThan(0);
+    expect(new RaceStore().load().logs).toHaveLength(1);
+    const msg = document.querySelector(".br-toast")!.textContent!;
+    expect(msg).toContain("1件");
+    expect(msg).toContain("2件はスキップ");
+    blockRace.unmount();
+  });
+
+  it("ゴールすると、ゴールを開いた人とポイント獲得ランキングが出る", () => {
+    vi.useFakeTimers();
+    const store = new RaceStore();
+    store.addDemoFlight("a1", 30);
+    store.addDemoFlight("a2", 30);
+    store.addDemoFlight("a2", 30);
+    store.addDemoFlight("a2", 30); // A2 は 90pt。ドロップがいくつ出ても A1 は追いつかない
+    store.addDemoFlight("b1", 5);
+    // 最安ルートの最後の1つの手前まで、直接壊しておく
+    const blocks = cheapestRoute(classicStage, BLOCK_RACE_CONFIG, {}, "A").blocks;
+    for (const k of blocks.slice(0, -1)) store.addBreak("a1", "A", k);
+
+    blockRace.mount(document.body, ctx);
+    (document.querySelector('[data-player="a3"]') as HTMLElement).click();
+    cell(blocks[blocks.length - 1]).click(); // 最後のブロックの隣へ移動
+    vi.advanceTimersByTime(3000);
+    (document.querySelector(".br-bomb-btn") as HTMLElement).click();
+    vi.advanceTimersByTime(3000);
+
+    const win = document.querySelector(".br-win") as HTMLElement;
+    expect(win.hidden).toBe(false);
+    expect(win.textContent).toContain("ゴールを開いたのは A3");
+    const rows = [...win.querySelectorAll(".br-rank-row")];
+    expect(rows).toHaveLength(DEMO_ROSTER.length);
+    expect(rows[0].textContent).toContain("A2"); // 90pt で1位
+    expect(win.querySelector(".br-rank-row.is-goal")!.textContent).toContain("A3");
+    blockRace.unmount();
+    vi.useRealTimers();
   });
 
   it("陣取りのメニューから Block Race を開ける（既存画面は残したまま入口だけ追加）", async () => {

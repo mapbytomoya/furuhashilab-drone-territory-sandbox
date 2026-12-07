@@ -179,7 +179,41 @@ const blast = sprite((x, y) => {
   return "#E0452B";
 });
 
+// --- ドローン（真上から見たクアッドコプター）：プレイヤーの分身。爆弾を置く役 --------
+const ROTORS: [number, number][] = [[3.5, 3.5], [12.5, 3.5], [3.5, 12.5], [12.5, 12.5]];
+function drone(team: TeamId): string {
+  const t = TEAM[team];
+  return sprite((x, y) => {
+    for (const [rx, ry] of ROTORS) {
+      const d = Math.hypot(x - rx, y - ry);
+      if (d < 1) return "#2B2F38";          // モーター
+      if (d < 2.6) return "#C9D2DE";        // 回るプロペラ（半透明に見える明るい灰）
+      if (d < 3.4) return "#8E9AAD";        // プロペラガード
+    }
+    const onArm = Math.abs(x - y) < 1.2 || Math.abs(x + y - 15) < 1.2;
+    if (x >= 5 && x <= 10 && y >= 5 && y <= 10) {
+      if (y === 5 && (x === 7 || x === 8)) return "#FFFFFF"; // 前のライト
+      if (x === 5 || x === 10 || y === 10) return t.dark;
+      return y <= 6 ? t.light : t.main;
+    }
+    if (onArm) return "#3A3F4A";
+    return null;
+  });
+}
+
+// --- ドロップしたポイント（金のコイン） ---------------------------------------
+const coin = sprite((x, y) => {
+  const d = Math.hypot(x - 7.5, y - 7.5);
+  if (d > 6.5) return null;
+  if (d > 5.6) return "#9A6B10";
+  const inP = (x === 6 && y >= 4 && y <= 11) || ((y === 4 || y === 7) && x >= 6 && x <= 9) || (x === 10 && (y === 5 || y === 6));
+  if (inP) return "#9A6B10";
+  return x + y < 12 ? "#FFE58A" : "#F2C230";
+});
+
 export const SPRITES = {
+  drone: { A: drone("A"), B: drone("B") },
+  coin,
   bomb: { A: bomb("A"), B: bomb("B") },
   spark,
   blast,

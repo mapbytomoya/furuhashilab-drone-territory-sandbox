@@ -12,12 +12,13 @@ import { BLOCK_RACE_CONFIG, DEMO_ROSTER } from "../src/block-race/config";
 import type { BlockRaceConfig, TeamId } from "../src/block-race/config";
 import type { BreakEvent, EarnEvent } from "../src/block-race/engine";
 import {
-  checkBreak, cheapestRoute, hasReachedGoal, reachableRegion, replayRace, shortestRoute,
+  checkBomb, checkBreak, cheapestRoute, dropFor, hasReachedGoal, pointRanking, reachableRegion, replayRace, shortestRoute,
 } from "../src/block-race/engine";
 import { allKeys, isPointSymmetric, parseStage, tileAt } from "../src/block-race/stage";
 import { classicStage as stage } from "../src/block-race/stages/classic";
 
-const cfg = BLOCK_RACE_CONFIG;
+// 決まった点数を確かめるテストでは、ドロップ（たまに出るポイント）を切っておく
+const cfg: BlockRaceConfig = { ...BLOCK_RACE_CONFIG, dropChance: 0 };
 const BRICK = cfg.blockCost.brick;
 
 let seq = 0;
@@ -29,6 +30,9 @@ function earn(team: TeamId, pts: number, n: number, player = team === "A" ? "a1"
 }
 function brk(team: TeamId, key: string, n: number, player = team === "A" ? "a1" : "b1"): BreakEvent {
   return { id: `b${seq++}`, player_id: player, team_id: team, cell_key: key, created_at: at(n) };
+}
+function bomb(team: TeamId, key: string, n: number, player = team === "A" ? "a1" : "b1"): BreakEvent {
+  return { ...brk(team, key, n, player), kind: "bomb" };
 }
 
 describe("盤面（クラシック 13×13）", () => {
@@ -202,5 +206,115 @@ describe("相手の開拓路（初期試作では利用不可）", () => {
     const open: BlockRaceConfig = { ...cfg, allowOpponentPath: true };
     const s = replayRace(mini, open, [earn("B", 10, 1)], [brk("B", "0,2", 2)]);
     expect(reachableRegion(mini, open, s.opened, "A").has("0,2")).toBe(true);
+  });
+});
+
+describe("爆弾（ドローンが置いて、上下左右のブロックを壊す）", () => {
+  it("安全地帯に置くと、隣のブロックが壊れてポイントが減る", () => {
+    // (0,1) の隣：左＝基地、右＝レンガ(0,2)、下＝壁(1,1)
+    const s = replayRace(stage, cfg, [earn("A", 100, 1)], [bomb("A", "0,1", 2)]);
+    expect(s.invalid).toEqual([]);
+    expect(s.opened["0,2"].team).toBe("A");
+    expect(s.teams.A.points).toBe(100 - BRICK);
+    expect(s.teams.A.broken).toBe(1);
+  });
+
+  it("爆風が2方向に当たれば2つ壊れる", () => {
+    // (0,2) を開けてから (0,2) に置く：右(0,3)・下(1,2) がレンガ
+    const s = replayRace(stage, cfg, [earn("A", 100, 1)], [bomb("A", "0,1", 2), bomb("A", "0,2", 3)]);
+    expect(s.opened["0,3"]).toBeDefined();
+    expect(s.opened["1,2"]).toBeDefined();
+    expect(s.teams.A.points).toBe(100 - 3 * BRICK);
+  });
+
+  it("ポイントが全部には足りないときは、足りる分だけ壊し、残りは壊れない", () => {
+    const s = replayRace(stage, cfg, [earn("A", BRICK, 1), earn("A", BRICK + 2, 3)], [bomb("A", "0,1", 2), bomb("A", "0,2", 4)]);
+    expect(s.invalid).toEqual([]);
+    const opened = ["0,3", "1,2"].filter((k) => s.opened[k]);
+    expect(opened).toHaveLength(1);
+    expect(s.teams.A.points).toBe(2);
+  });
+
+  it("ポイントが1つ分も足りなければ置けず、ポイントも減らない", () => {
+    const s = replayRace(stage, cfg, [earn("A", BRICK - 2, 1)], [bomb("A", "0,1", 2)]);
+    expect(s.invalid[0].reason).toBe("insufficient_points");
+    expect(s.teams.A.points).toBe(BRICK - 2);
+    expect(checkBomb(stage, cfg, s, "A", "0,1").shortfall).toBe(2);
+  });
+
+  it("自陣の外（ブロックの上・相手の陣地）には置けない", () => {
+    const s = replayRace(stage, cfg, [earn("A", 100, 1)], [bomb("A", "0,3", 2), bomb("A", stage.bases.B, 3)]);
+    expect(s.invalid.map((x) => x.reason)).toEqual(["not_in_region", "not_in_region"]);
+    expect(s.teams.A.points).toBe(100);
+  });
+
+  it("爆風の届く範囲にブロックがなければ置けない（基地の上は隣が安全地帯だけ）", () => {
+    const s = replayRace(stage, cfg, [earn("A", 100, 1)], [bomb("A", stage.bases.A, 2)]);
+    expect(s.invalid[0].reason).toBe("no_target");
+  });
+
+  it("壊せない壁には爆風が当たっても壊れない", () => {
+    const check = checkBomb(stage, cfg, replayRace(stage, cfg, [earn("A", 100, 1)], []), "A", "0,1");
+    expect(check.hits.map((h) => h.key)).toEqual(["0,2"]); // 下の壁(1,1)は含まれない
+  });
+
+  it("火力（bombRange）を上げると、通れるマスを越えて遠くのブロックに届く", () => {
+    const far: BlockRaceConfig = { ...cfg, bombRange: 2 };
+    const check = checkBomb(stage, far, replayRace(stage, far, [earn("A", 100, 1)], []), "A", stage.bases.A);
+    expect(check.hits.map((h) => h.key).sort()).toEqual(["0,2", "2,0"]);
+  });
+
+  it("爆弾でゴールまでの道を開けたら勝ち。決着後の爆弾は無効", () => {
+    const mini = parseStage("mini", "mini", ["A a . b B", "# # G # #"]);
+    const s = replayRace(mini, cfg, [earn("A", 10, 1), earn("B", 10, 1)], [bomb("A", "0,1", 2), bomb("B", "0,3", 3)]);
+    expect(s.winner).toBe("A");
+    expect(s.winningPlayer).toBe("a1");
+    expect(s.invalid.map((x) => x.reason)).toEqual(["game_over"]);
+    expect(s.teams.B.points).toBe(10);
+  });
+});
+
+describe("ポイントのドロップ", () => {
+  it("同じ種とマスなら毎回同じ結果（再生しても変わらない）", () => {
+    const c = { ...cfg, dropChance: 0.5 };
+    const a = allKeys(stage).map((k) => dropFor(c, "seed-1", k, "brick"));
+    const b = allKeys(stage).map((k) => dropFor(c, "seed-1", k, "brick"));
+    expect(a).toEqual(b);
+    // 種が変わると出る場所も変わる
+    expect(allKeys(stage).map((k) => dropFor(c, "seed-2", k, "brick"))).not.toEqual(a);
+  });
+
+  it("出る割合はおおよそ dropChance のとおり", () => {
+    const c = { ...cfg, dropChance: 0.25 };
+    let hit = 0;
+    let n = 0;
+    for (let i = 0; i < 20; i++) for (const k of allKeys(stage)) { n++; if (dropFor(c, `s${i}`, k, "brick") > 0) hit++; }
+    expect(hit / n).toBeGreaterThan(0.18);
+    expect(hit / n).toBeLessThan(0.32);
+  });
+
+  it("出たポイントは壊したチームに入り、壊した人の「拾った」に記録される", () => {
+    const always: BlockRaceConfig = { ...cfg, dropChance: 1 };
+    const s = replayRace(stage, always, [earn("A", 20, 1, "a2")], [bomb("A", "0,1", 2, "a3")], DEMO_ROSTER, "seed");
+    expect(s.teams.A.points).toBe(20 - BRICK + always.dropPoints.brick);
+    expect(s.teams.A.dropped).toBe(always.dropPoints.brick);
+    expect(s.players.a3.picked).toBe(always.dropPoints.brick);
+    expect(s.players.a2.picked).toBe(0);
+  });
+
+  it("ブロックではないマスからは出ない", () => {
+    expect(dropFor({ ...cfg, dropChance: 1 }, "s", "0,0", "grass")).toBe(0);
+  });
+});
+
+describe("ポイント獲得ランキング", () => {
+  it("飛行で稼いだ分＋拾った分の多い順", () => {
+    const always: BlockRaceConfig = { ...cfg, dropChance: 1 };
+    const s = replayRace(stage, always, [earn("A", 10, 1, "a1"), earn("B", 11, 1, "b1")], [bomb("A", "0,1", 2, "a1")], DEMO_ROSTER, "seed");
+    const r = pointRanking(s, DEMO_ROSTER);
+    expect(r).toHaveLength(DEMO_ROSTER.length);
+    expect(r[0].player.id).toBe("a1"); // 10 + 拾った 2 = 12 > 11
+    expect(r[0].total).toBe(10 + always.dropPoints.brick);
+    expect(r[1].player.id).toBe("b1");
   });
 });

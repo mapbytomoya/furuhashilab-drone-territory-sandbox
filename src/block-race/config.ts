@@ -23,6 +23,18 @@ export type BlockRaceConfig = {
   allowOpponentPath: boolean;
   /** 人数の少ないチームの稼ぎを増やす倍率（既存エンジンの calcTeamMultiplier）を使うか */
   useTeamMultiplier: boolean;
+  /** 爆弾の爆風が上下左右に届くマス数（火力）。将来「15分以上の飛行で火力アップ」などのアイテムで増やす想定 */
+  bombRange: number;
+  /** 壊したブロックからポイントが出る確率（0〜1） */
+  dropChance: number;
+  /** 出るポイント */
+  dropPoints: { brick: number; hard: number };
+  /**
+   * デモ用「＋N分」ボタンを出すか。
+   * ボタンは実際に飛ばなくてもポイントが入るので、本番（不正防止）では false にして
+   * 飛行ログファイルからの登録だけにする。ミーティングのデモのあいだは true。
+   */
+  allowDemoFlights: boolean;
   /** デモ用「飛んだことにする」ボタンの分数 */
   demoFlightMinutes: number[];
 };
@@ -32,6 +44,10 @@ export const BLOCK_RACE_CONFIG: BlockRaceConfig = {
   blockCost: { brick: 5, hard: 12 }, // 仮。強化は 10〜15pt の範囲で調整する想定
   allowOpponentPath: false,
   useTeamMultiplier: true,
+  bombRange: 1,
+  dropChance: 0.25,                // 仮：4個に1個くらい
+  dropPoints: { brick: 2, hard: 5 }, // 仮：壊したコストの4割ほどが戻る
+  allowDemoFlights: true,          // 本番では false（不正防止）
   demoFlightMinutes: [5, 15, 30],
 };
 

@@ -19,6 +19,8 @@ export type StageRun = {
   id: string;
   stage_id: string;
   started_at: string;
+  /** 各チームのドローン（爆弾を置く役）がいるマス。表示用で、ルールの判定には使わない */
+  drones?: Partial<Record<TeamId, string>>;
 };
 
 export type RaceData = {
@@ -152,6 +154,29 @@ export class RaceStore {
       cell_key: cellKey,
       created_at: this.now(),
     });
+    this.save(d);
+  }
+
+  /** 爆弾を置いた出来事を1件保存する。何が壊れるかはエンジンの再生で決まる */
+  addBomb(playerId: string, team: TeamId, cellKey: string): void {
+    const d = this.load();
+    d.breaks.push({
+      id: newId(),
+      run_id: this.currentRun(d).id,
+      player_id: playerId,
+      team_id: team,
+      cell_key: cellKey,
+      created_at: this.now(),
+      kind: "bomb",
+    });
+    this.save(d);
+  }
+
+  /** ドローンの位置を覚えておく（画面を開き直しても同じ場所から） */
+  setDrone(team: TeamId, cellKey: string): void {
+    const d = this.load();
+    const run = this.currentRun(d);
+    run.drones = { ...run.drones, [team]: cellKey };
     this.save(d);
   }
 

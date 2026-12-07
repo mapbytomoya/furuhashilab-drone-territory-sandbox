@@ -20,13 +20,18 @@ export type EarnEvent = {
   demo?: boolean;
 };
 
-/** ブロックを壊した出来事 */
+/**
+ * 盤面の操作の出来事。
+ * - kind = "bomb"（画面の通常の操作）：cell_key に爆弾を置く。爆風が届いたブロックを壊す
+ * - kind = "break"（省略時）：cell_key のブロックを1つだけ直接壊す（最初の試作の操作。テストや互換のため残す）
+ */
 export type BreakEvent = {
   id: string;
   player_id: string;
   team_id: TeamId;
   cell_key: CellKey;
   created_at: string;
+  kind?: "break" | "bomb";
 };
 
 /** 開拓済みのマス（壊したブロックの跡）。誰が・いつ開けたかを残す */
@@ -39,7 +44,9 @@ export type BreakFailReason =
   | "not_block"
   | "already_open"
   | "not_connected"
-  | "insufficient_points";
+  | "insufficient_points"
+  | "not_in_region"   // 爆弾：自陣（基地からつながった道）の外には置けない
+  | "no_target";      // 爆弾：爆風の届く範囲に壊せるブロックがない
 
 export type BreakCheck = {
   ok: boolean;
@@ -51,6 +58,8 @@ export type BreakCheck = {
 export type TimelineEntry =
   | { type: "earn"; id: string; player_id: string; team: TeamId; at: string; delta: number; minutes: number; demo?: boolean }
   | { type: "break"; id: string; player_id: string; team: TeamId; at: string; delta: number; cell: CellKey; tile: Tile["kind"] }
+  | { type: "bomb"; id: string; player_id: string; team: TeamId; at: string; delta: number; cell: CellKey; broken: CellKey[] }
+  | { type: "drop"; id: string; player_id: string; team: TeamId; at: string; delta: number; cell: CellKey }
   | { type: "goal"; team: TeamId; at: string; player_id: string };
 
 export type PlayerStats = {
@@ -59,6 +68,7 @@ export type PlayerStats = {
   earned: number;        // 稼いだポイント（チームへの貢献）
   spent: number;         // ブロックを壊すのに使ったポイント
   broken: number;        // 壊したブロック数
+  picked: number;        // 壊したブロックから出たポイント（ドロップ）を拾った分
 };
 
 export type TeamStats = {
@@ -67,6 +77,7 @@ export type TeamStats = {
   spent: number;
   broken: number;
   opened: number;  // 開拓済みマス数（安全地帯を除く）
+  dropped: number; // ブロックから出たポイントの合計
 };
 
 export type RaceState = {
@@ -168,7 +179,133 @@ export const BREAK_FAIL_TEXT: Record<BreakFailReason, string> = {
   already_open: "すでに開拓済みです",
   not_connected: "自陣（基地からつながった道）に隣接していません",
   insufficient_points: "ポイントが足りません",
+  not_in_region: "爆弾は自陣の道の上にしか置けません",
+  no_target: "爆風の届く範囲に壊せるブロックがありません",
 };
+
+// ---------------------------------------------------------------------------
+// 爆弾
+
+const DIRS: [number, number][] = [[-1, 0], [0, 1], [1, 0], [0, -1]]; // 上・右・下・左（この順で数える）
+
+/**
+ * 爆弾を at に置いたとき、爆風が当たるブロック（壊す候補）を返す。
+ * 爆風は上下左右に config.bombRange マスまで伸びる。自チームが通れるマスは通り抜け、
+ * 最初に当たったブロックで止まる（壁・相手の道・ゴールでも止まる）。
+ */
+export function blastTargets(
+  stage: Stage,
+  config: BlockRaceConfig,
+  opened: Record<CellKey, OpenedCell>,
+  team: TeamId,
+  at: CellKey,
+): CellKey[] {
+  const [r0, c0] = at.split(",").map(Number);
+  const out: CellKey[] = [];
+  for (const [dr, dc] of DIRS) {
+    for (let d = 1; d <= config.bombRange; d++) {
+      const k = `${r0 + dr * d},${c0 + dc * d}`;
+      const t = tileAt(stage, k);
+      if (!t) break;
+      if (isPassable(stage, config, opened, team, k)) continue;
+      if ((t.kind === "brick" || t.kind === "hard") && !opened[k]) out.push(k);
+      break;
+    }
+  }
+  return out;
+}
+
+/** 爆風が届くマス（演出用）：通り抜けたマスと当たったブロック */
+export function blastPath(
+  stage: Stage,
+  config: BlockRaceConfig,
+  opened: Record<CellKey, OpenedCell>,
+  team: TeamId,
+  at: CellKey,
+): CellKey[] {
+  const [r0, c0] = at.split(",").map(Number);
+  const out: CellKey[] = [];
+  for (const [dr, dc] of DIRS) {
+    for (let d = 1; d <= config.bombRange; d++) {
+      const k = `${r0 + dr * d},${c0 + dc * d}`;
+      const t = tileAt(stage, k);
+      if (!t || t.kind === "wall") break;
+      out.push(k);
+      if (!isPassable(stage, config, opened, team, k)) break;
+    }
+  }
+  return out;
+}
+
+export type BombCheck = {
+  ok: boolean;
+  reason?: BreakFailReason;
+  hits: { key: CellKey; cost: number }[];    // 爆風が当たるブロック全部
+  targets: { key: CellKey; cost: number }[]; // そのうち実際に壊れるもの（ポイントが足りる分）
+  cost: number;                               // targets のコストの合計
+  shortfall: number;                          // 1つも壊せないとき、いちばん安いブロックまでの不足分
+};
+
+/**
+ * 爆弾を置けるか、置いたら何が壊れるかを判定する。
+ * ポイントが全部には足りないときは、安いブロックから順に、足りる分だけ壊す
+ * （同じ値段なら上・右・下・左の順）。足りなかったブロックは残り、ポイントは減らない。
+ */
+export function checkBomb(
+  stage: Stage,
+  config: BlockRaceConfig,
+  state: Pick<RaceState, "opened" | "teams" | "winner">,
+  team: TeamId,
+  at: CellKey,
+  region?: Set<CellKey>,
+): BombCheck {
+  const none = { hits: [], targets: [], cost: 0, shortfall: 0 };
+  if (!tileAt(stage, at)) return { ok: false, reason: "not_found", ...none };
+  if (state.winner) return { ok: false, reason: "game_over", ...none };
+  const reg = region ?? reachableRegion(stage, config, state.opened, team);
+  if (!reg.has(at)) return { ok: false, reason: "not_in_region", ...none };
+  const hits = blastTargets(stage, config, state.opened, team, at).map((key) => ({
+    key,
+    cost: blockCost(config, tileAt(stage, key)) ?? 0,
+  }));
+  if (hits.length === 0) return { ok: false, reason: "no_target", ...none };
+
+  let budget = state.teams[team].points;
+  const chosen = new Set<CellKey>();
+  for (const h of [...hits].sort((a, b) => a.cost - b.cost)) {
+    if (h.cost <= budget) {
+      chosen.add(h.key);
+      budget -= h.cost;
+    }
+  }
+  const targets = hits.filter((h) => chosen.has(h.key));
+  const cost = targets.reduce((sum, h) => sum + h.cost, 0);
+  if (targets.length === 0) {
+    const cheapest = Math.min(...hits.map((h) => h.cost));
+    return { ok: false, reason: "insufficient_points", hits, targets, cost: 0, shortfall: cheapest - state.teams[team].points };
+  }
+  return { ok: true, hits, targets, cost, shortfall: 0 };
+}
+
+// ---------------------------------------------------------------------------
+// ポイントのドロップ（壊したブロックから、たまにポイントが出る）
+
+/**
+ * そのブロックを壊したときに出るポイント（出なければ 0）。
+ * 再生のたびに結果が変わらないよう、乱数ではなく「ステージの種＋マス」から決まる値を使う。
+ * 種（seed）はステージごとに変わるので、ステージをやり直すと出る場所も変わる。
+ */
+export function dropFor(config: BlockRaceConfig, seed: string, key: CellKey, kind: Tile["kind"]): number {
+  if (kind !== "brick" && kind !== "hard") return 0;
+  if (config.dropChance <= 0) return 0;
+  // FNV-1a（簡単なハッシュ）で 0〜1 の値を作る
+  let h = 0x811c9dc5;
+  for (const ch of `${seed}:${key}`) {
+    h ^= ch.charCodeAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h / 0x100000000 < config.dropChance ? config.dropPoints[kind] : 0;
+}
 
 // ---------------------------------------------------------------------------
 // ゴールまでの最小コスト（「あと何ポイントでゴールか」の目安と、公平性の検証に使う）
@@ -262,20 +399,23 @@ function searchRoute(
 // 再生
 
 function emptyTeam(): TeamStats {
-  return { points: 0, earned: 0, spent: 0, broken: 0, opened: 0 };
+  return { points: 0, earned: 0, spent: 0, broken: 0, opened: 0, dropped: 0 };
 }
 
 function playerOf(players: Record<string, PlayerStats>, id: string): PlayerStats {
-  if (!players[id]) players[id] = { flights: 0, flightMinutes: 0, earned: 0, spent: 0, broken: 0 };
+  if (!players[id]) players[id] = { flights: 0, flightMinutes: 0, earned: 0, spent: 0, broken: 0, picked: 0 };
   return players[id];
 }
 
 /**
  * 出来事を時刻順に再生して、今の状態を作る。
  * - 飛行ログ：チームの保有ポイントに足す（稼いだ人を記録）
- * - ブロック破壊：checkBreak を通ったものだけ適用し、ポイントを引く（壊した人を記録）
- *   通らなかったもの（ポイント不足・二重破壊・つながっていない等）は invalid に残し、ポイントは減らない
- * - どちらかのチームの自陣がゴールに隣接した時点で勝利。以後の破壊は無効
+ * - 爆弾：checkBomb を通ったものだけ適用。爆風で壊れたブロックの分ポイントを引き、
+ *   ドロップが出たら拾ったことにしてポイントを足す（置いた人を記録）
+ * - 直接の破壊（kind="break"）：checkBreak を通ったものだけ適用
+ * - 通らなかった操作（ポイント不足・二重破壊・つながっていない等）は invalid に残し、ポイントは減らない
+ * - どちらかのチームの自陣がゴールに隣接した時点で勝利。以後の操作は無効
+ * seed はドロップの出る場所を決める種（ステージ ID を渡す）。
  */
 export function replayRace(
   stage: Stage,
@@ -283,6 +423,7 @@ export function replayRace(
   earns: EarnEvent[],
   breaks: BreakEvent[],
   roster: Player[] = [],
+  seed = "",
 ): RaceState {
   const state: RaceState = {
     opened: {},
@@ -304,6 +445,28 @@ export function replayRace(
   // 同時刻なら飛行ログを先に（ポイントが入ってから使う）
   events.sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : x.order - y.order));
 
+  /** 1つのブロックを開ける（ポイントを引き、ドロップがあれば拾う） */
+  const openCell = (b: BreakEvent, key: CellKey, cost: number) => {
+    const tile = tileAt(stage, key)!;
+    state.opened[key] = { team: b.team_id, player_id: b.player_id, at: b.created_at };
+    const t = state.teams[b.team_id];
+    const ps = playerOf(state.players, b.player_id);
+    t.points -= cost;
+    t.spent += cost;
+    t.broken += 1;
+    ps.spent += cost;
+    ps.broken += 1;
+    return tile;
+  };
+  const pickDrop = (b: BreakEvent, key: CellKey, kind: Tile["kind"]) => {
+    const drop = dropFor(config, seed, key, kind);
+    if (drop <= 0) return;
+    state.teams[b.team_id].points += drop;
+    state.teams[b.team_id].dropped += drop;
+    playerOf(state.players, b.player_id).picked += drop;
+    state.timeline.push({ type: "drop", id: `${b.id}:${key}`, player_id: b.player_id, team: b.team_id, at: b.created_at, delta: drop, cell: key });
+  };
+
   for (const ev of events) {
     if (ev.earn) {
       const e = ev.earn;
@@ -318,21 +481,25 @@ export function replayRace(
       continue;
     }
     const b = ev.brk!;
-    const check = checkBreak(stage, config, state, b.team_id, b.cell_key);
-    if (!check.ok) {
-      state.invalid.push({ id: b.id, reason: check.reason! });
-      continue;
+    if (b.kind === "bomb") {
+      const check = checkBomb(stage, config, state, b.team_id, b.cell_key);
+      if (!check.ok) {
+        state.invalid.push({ id: b.id, reason: check.reason! });
+        continue;
+      }
+      const kinds = check.targets.map((h) => openCell(b, h.key, h.cost).kind);
+      state.timeline.push({ type: "bomb", id: b.id, player_id: b.player_id, team: b.team_id, at: b.created_at, delta: -check.cost, cell: b.cell_key, broken: check.targets.map((h) => h.key) });
+      check.targets.forEach((h, i) => pickDrop(b, h.key, kinds[i]));
+    } else {
+      const check = checkBreak(stage, config, state, b.team_id, b.cell_key);
+      if (!check.ok) {
+        state.invalid.push({ id: b.id, reason: check.reason! });
+        continue;
+      }
+      const tile = openCell(b, b.cell_key, check.cost);
+      state.timeline.push({ type: "break", id: b.id, player_id: b.player_id, team: b.team_id, at: b.created_at, delta: -check.cost, cell: b.cell_key, tile: tile.kind });
+      pickDrop(b, b.cell_key, tile.kind);
     }
-    const tile = tileAt(stage, b.cell_key)!;
-    state.opened[b.cell_key] = { team: b.team_id, player_id: b.player_id, at: b.created_at };
-    const t = state.teams[b.team_id];
-    t.points -= check.cost;
-    t.spent += check.cost;
-    t.broken += 1;
-    const ps = playerOf(state.players, b.player_id);
-    ps.spent += check.cost;
-    ps.broken += 1;
-    state.timeline.push({ type: "break", id: b.id, player_id: b.player_id, team: b.team_id, at: b.created_at, delta: -check.cost, cell: b.cell_key, tile: tile.kind });
 
     const region = reachableRegion(stage, config, state.opened, b.team_id);
     if (hasReachedGoal(stage, region)) {
@@ -347,6 +514,19 @@ export function replayRace(
     state.teams[team].opened = Object.values(state.opened).filter((o) => o.team === team).length;
   }
   return state;
+}
+
+/**
+ * 1人ずつの「ポイント獲得」ランキング（ゴール画面用）。
+ * 獲得 = 飛行で稼いだポイント + ブロックから拾ったポイント。多い順、同点は壊した数の多い順。
+ */
+export function pointRanking(state: RaceState, roster: Player[]): { player: Player; total: number; stats: PlayerStats }[] {
+  return roster
+    .map((p) => {
+      const stats = state.players[p.id] ?? { flights: 0, flightMinutes: 0, earned: 0, spent: 0, broken: 0, picked: 0 };
+      return { player: p, total: stats.earned + stats.picked, stats };
+    })
+    .sort((a, b) => b.total - a.total || b.stats.broken - a.stats.broken);
 }
 
 /** 今そのチームが壊せるブロックの一覧（盤面の「壊せる」表示用） */
