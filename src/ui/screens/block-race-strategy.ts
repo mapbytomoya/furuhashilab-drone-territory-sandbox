@@ -29,6 +29,10 @@ import "../../block-race/block-race.css";
 import "./block-race-strategy.css";
 import { introSeen, openIntro, resetIntroSeen, showLoading } from "./block-race-intro";
 import { STRATEGY_INTRO_SEEN_KEY, strategyIntroPages } from "./block-race-strategy-intro";
+import { recordIssue, startCapture, stopCapture } from "../../block-race/diagnostics";
+import { STRATEGY_STORAGE_KEY } from "../../block-race/strategy/store";
+import type { GameSnapshot } from "./block-race-check";
+import { openCheckPanel } from "./block-race-check";
 
 type RecordsTab = "team" | "people" | "log" | "past";
 
@@ -397,7 +401,8 @@ function renderPanel(): string {
         : `${failText(bomb.reason!)}${extra}`;
     bombHtml = `<button class="br-btn br-bomb-btn" disabled>
         <span class="br-bomb-icon" style="background-image:${SPRITES.bomb[t]}"></span>爆弾を置けません<small>${msg}</small>
-      </button>`;
+      </button>
+      <button class="brc-open-inline brc-open">爆弾が置けない？ 動作チェック</button>`;
   }
 
   let info = `<p class="br-panel-empty">自陣の道をタップするとドローンが移動。光っているブロックをタップすると、その隣まで自動で移動します。</p>`;
@@ -525,6 +530,7 @@ function renderAdmin(): string {
     <div class="br-admin-btns">
       <button class="br-btn br-new">新しいステージを始める</button>
       <button class="br-btn br-wipe">デモデータをすべて消す</button>
+      <button class="br-btn brc-open">動作チェック</button>
     </div>
     ${confirm}`;
 }
@@ -598,7 +604,7 @@ function moveDrone(team: TeamId, path: CellKey[], then?: () => void): void {
   }, step * i));
   later(() => {
     busy = false;
-    store.setDrone({ kind: "team", team }, path[path.length - 1]);
+    safely("ドローンの位置", () => store.setDrone({ kind: "team", team }, path[path.length - 1]));
     render();
     then?.();
   }, step * path.length + 20);
@@ -611,7 +617,9 @@ function placeBomb(): void {
   const at = droneAt(team);
   const check = checkStrategyBomb(b.state, rules(), ended(team), at);
   if (!check.ok) {
-    toast(check.reason === "game_over" && !b.state.goalAt ? failText("stage_over") : failText(check.reason!));
+    const msg = check.reason === "game_over" && !b.state.goalAt ? failText("stage_over") : failText(check.reason!);
+    recordIssue("bomb", `${TEAM_LABEL[team]}：${msg}（保有 ${b.state.points}pt・使える ${b.state.spendable}pt・ドローン ${cellLabel(at)}）`);
+    toast(msg);
     return;
   }
   const flames = blastPath(b.stage, rules(), b.state.opened, team, at);
@@ -625,7 +633,11 @@ function placeBomb(): void {
 
   later(() => {
     busy = false;
-    store.addBomb(ui.player[team], { kind: "team", team }, at);
+    if (!safely("爆弾", () => store.addBomb(ui.player[team], { kind: "team", team }, at))) {
+      bombEl?.remove();
+      render();
+      return;
+    }
     ui.selected = null;
     render();
     explode(at, flames, check.targets.map((h) => h.key), check.cost, team);
@@ -735,7 +747,14 @@ export async function importFiles(files: File[]): Promise<void> {
   for (const file of files) {
     try {
       const rec = await parseFlightLog(file);
-      const res = store.addFlightRecord(who, rec);
+      let res: ReturnType<typeof store.addFlightRecord>;
+      try {
+        res = store.addFlightRecord(who, rec);
+      } catch (e) {
+        ng.push(`${file.name}：保存できない（${e instanceof Error ? e.message : String(e)}）`);
+        recordIssue("storage", `飛行ログを保存できませんでした：${e instanceof Error ? e.message : String(e)}`);
+        continue;
+      }
       if (res.ok) {
         ok += 1;
         minutes += Math.floor(rec.duration_sec / 60);
@@ -743,7 +762,9 @@ export async function importFiles(files: File[]): Promise<void> {
         ng.push(`${file.name}：${res.reason === "duplicate" ? "登録済み" : res.reason === "overlap" ? "時間が重なる" : "登録できない"}`);
       }
     } catch (e) {
-      ng.push(`${file.name}：読み取れない（${e instanceof Error ? e.message : String(e)}）`);
+      const why = !window.isSecureContext ? "http で開いているため読み込めません。https で開いてください" : e instanceof Error ? e.message : String(e);
+      ng.push(`${file.name}：読み取れない（${why}）`);
+      recordIssue("import", `${file.name}：${why}`);
     }
   }
   render();
@@ -789,19 +810,23 @@ function onClick(ev: Event): void {
   if (el.matches(".br-howto")) { openIntro(root, () => {}, rules(), { pages: strategyIntroPages(rules()), seenKey: STRATEGY_INTRO_SEEN_KEY, label: "Block Race 戦略版の遊び方" }); return; }
   if (el.matches(".br-win-close")) { (root.querySelector(".br-win") as HTMLElement).hidden = true; return; }
   if (el.matches(".brs-rival-toggle")) { ui.showRival = !ui.showRival; render(); return; }
-  if (busy) return;
+  if (el.matches(".brc-open")) { openCheckPanel(root, snapshot); return; }
+  if (busy) {
+    if (el.matches(".br-bomb-btn") || el.dataset.key) toast("ドローンの移動中・爆発待ちです。少し待ってからもう一度");
+    return;
+  }
   if (el.dataset.team) { ui.team = el.dataset.team as TeamId; ui.selected = null; render(); return; }
   if (el.dataset.player) { ui.player[ui.team] = el.dataset.player; render(); return; }
   if (el.dataset.min) {
     const m = Number(el.dataset.min);
-    store.addDemoFlight(ui.player[ui.team], m);
+    if (!safely("飛行の記録", () => store.addDemoFlight(ui.player[ui.team], m))) { render(); return; }
     render();
     toast(`${nameOf(ui.player[ui.team])} が ${m}分飛行（デモ）`);
     return;
   }
   if (el.dataset.skip) {
     const h = Number(el.dataset.skip);
-    store.skipTime(h);
+    if (!safely("時間送り", () => store.skipTime(h))) return;
     render();
     toast(`時間を ${h}時間 進めました（デモ）`);
     return;
@@ -813,7 +838,7 @@ function onClick(ev: Event): void {
   if (el.matches(".br-wipe")) { ui.confirm = "wipe"; render(); return; }
   if (el.matches(".br-cancel")) { ui.confirm = null; render(); return; }
   if (el.dataset.ok === "new") {
-    store.startNewRun();
+    if (!safely("新しいステージ", () => store.startNewRun())) return;
     ui.confirm = null;
     ui.selected = null;
     (root.querySelector(".br-win") as HTMLElement).hidden = true;
@@ -832,8 +857,37 @@ function onClick(ev: Event): void {
   }
 }
 
+function safely(what: string, fn: () => void): boolean {
+  try {
+    fn();
+    return true;
+  } catch (e) {
+    const msg = `${what}を保存できませんでした（${e instanceof Error ? e.message : String(e)}）`;
+    recordIssue("storage", msg);
+    toast(`${msg}。「動作チェック」で原因を確認できます`);
+    return false;
+  }
+}
+
+function snapshot(): GameSnapshot {
+  const t = ui.team;
+  const b = board(t);
+  const at = droneAt(t);
+  const bomb = checkStrategyBomb(b.state, rules(), ended(t), at);
+  const bc = ended(t) ? [] : breakableCells(b.stage, rules(), asRaceState(b.state, false), t);
+  const code = !bomb.ok && bomb.reason === "game_over" && !b.state.goalAt ? "stage_over" : bomb.reason ?? null;
+  return {
+    mode: "戦略版", team: TEAM_LABEL[t], player: nameOf(ui.player[t]),
+    points: b.state.points, spendable: b.state.spendable, capLeft: b.state.capLeft, drone: cellLabel(at),
+    bombOk: bomb.ok, bombReason: bomb.ok ? null : failText(code as StrategyFailReason), bombReasonCode: code,
+    breakable: bc.length, affordable: bc.filter((x) => x.affordable).length,
+    ended: ended(t), busy, storageKey: STRATEGY_STORAGE_KEY,
+  };
+}
+
 export function mount(parent: HTMLElement, _ctx: RouterContext): void {
-  store = new StrategyStore(localStorage, STRATEGY_CONFIG);
+  startCapture();
+  store = new StrategyStore(undefined, STRATEGY_CONFIG);
   busy = false;
   const roster: Player[] = store.load().roster;
   ui = {
@@ -900,6 +954,7 @@ export function mount(parent: HTMLElement, _ctx: RouterContext): void {
 }
 
 export function unmount(): void {
+  if (root) stopCapture();
   window.clearTimeout(toastTimer);
   window.clearInterval(tickTimer);
   for (const id of timers) window.clearTimeout(id);

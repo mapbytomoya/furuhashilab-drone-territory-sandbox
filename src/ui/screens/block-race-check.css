@@ -1,0 +1,44 @@
+/* Block Race の動作チェック。カード・ボタンは従来版の見た目（tokens.css・block-race.css）に合わせる。
+   NG＝赤・注意＝黄・OK＝緑・情報＝灰。色だけでなく文字（NG／注意／OK／情報）でも区別する。 */
+.brc-overlay {
+  position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,.55); padding: 16px;
+}
+.brc-card {
+  width: min(460px, 100%); max-height: 92dvh; overflow-y: auto;
+  background: var(--surface); color: var(--text); border-radius: var(--radius-sheet); padding: 16px;
+  border: 4px solid #23262C; box-shadow: 0 6px 0 #23262C;
+}
+.brc-head { display: flex; justify-content: space-between; align-items: center; font-size: 17px; }
+.brc-close { background: none; color: var(--text-sub); min-height: 36px; font-size: 13px; }
+.brc-summary { margin: 10px 0 6px; padding: 10px 12px; border-radius: 10px; font-size: 14px; font-weight: 700; }
+.brc-summary.is-ng { background: color-mix(in srgb, #E0452B 18%, var(--surface)); color: #E0452B; }
+.brc-summary.is-warn { background: color-mix(in srgb, #F2C230 22%, var(--surface)); }
+.brc-summary.is-ok { background: color-mix(in srgb, #3F9D4A 18%, var(--surface)); color: #3F9D4A; }
+.brc-h { margin: 14px 0 6px; font-size: 12px; color: var(--text-sub); }
+.brc-list { list-style: none; margin: 0; padding: 0; }
+.brc-row {
+  display: grid; grid-template-columns: 44px 1fr; gap: 2px 8px; align-items: start;
+  padding: 7px 8px; border-left: 4px solid var(--line); border-bottom: 1px solid var(--line); font-size: 13px;
+}
+.brc-badge {
+  grid-row: span 2; align-self: center; text-align: center; font: 800 11px/1 ui-monospace, Menlo, monospace;
+  padding: 4px 0; border-radius: 4px; background: var(--surface-2); color: var(--text-sub);
+}
+.brc-label { font-weight: 700; }
+.brc-detail { color: var(--text-sub); line-height: 1.5; }
+.brc-row.is-ok { border-left-color: #3F9D4A; }
+.brc-row.is-ok .brc-badge { background: #3F9D4A; color: #fff; }
+.brc-row.is-warn { border-left-color: #F2C230; background: color-mix(in srgb, #F2C230 10%, transparent); }
+.brc-row.is-warn .brc-badge { background: #F2C230; color: #23262C; }
+.brc-row.is-ng { border-left-color: #E0452B; background: color-mix(in srgb, #E0452B 10%, transparent); }
+.brc-row.is-ng .brc-badge { background: #E0452B; color: #fff; }
+.brc-row.is-ng .brc-detail, .brc-row.is-warn .brc-detail { color: var(--text); }
+.brc-report { margin-top: 12px; font-size: 12px; }
+.brc-report textarea { width: 100%; margin-top: 6px; font: 11px/1.5 ui-monospace, Menlo, monospace; background: var(--surface-2); color: var(--text); border: 0; border-radius: 8px; padding: 8px; }
+.brc-foot { margin-top: 10px; display: flex; justify-content: flex-end; }
+/* 爆弾ボタンの下の「置けない？」リンク */
+.brc-open-inline {
+  display: block; width: 100%; margin-top: 6px; min-height: 36px; border-radius: var(--radius-chip);
+  background: none; color: var(--text-sub); font-size: 12px; text-decoration: underline;
+}

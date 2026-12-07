@@ -13,6 +13,8 @@ import { DEMO_ROSTER } from "../config";
 import type { Player } from "../config";
 import type { BreakEvent } from "../engine";
 import type { RaceLog } from "../points";
+import { newId, safeStorage } from "../env";
+import { recordIssue } from "../diagnostics";
 import { STRATEGY_CONFIG } from "./config";
 import type { StrategyConfig } from "./config";
 import type { BoardOwner } from "./stage";
@@ -50,7 +52,7 @@ export type AddResult = { ok: true } | { ok: false; reason: "duplicate" | "overl
 
 type Clock = () => Date;
 
-const newId = () => crypto.randomUUID();
+
 const HOUR = 3600 * 1000;
 
 export class StrategyStore {
@@ -58,7 +60,7 @@ export class StrategyStore {
   private lastMs = 0;
 
   constructor(
-    private storage: Storage = localStorage,
+    private storage: Storage = safeStorage(),
     private config: StrategyConfig = STRATEGY_CONFIG,
     clock?: Clock,
   ) {
@@ -94,7 +96,12 @@ export class StrategyStore {
     }
     const d: StrategyData = { version: 1, roster: DEMO_ROSTER.map((p) => ({ ...p })), logs: [], actions: [], runs: [], clock_skips: [] };
     d.runs.push(this.newRun(d));
-    this.save(d);
+    // 初回の保存に失敗しても遊べるようにする（理由は動作チェックで見せる）
+    try {
+      this.save(d);
+    } catch (e) {
+      recordIssue("storage", `保存できませんでした：${e instanceof Error ? e.message : String(e)}`);
+    }
     return d;
   }
 

@@ -23,6 +23,10 @@ import { parseFlightLog } from "../../flightlog";
 import { fmtHM, fmtTimeJa, fmtDateJa } from "../format";
 import "../../block-race/block-race.css";
 import { introSeen, openIntro, resetIntroSeen, showLoading } from "./block-race-intro";
+import { recordIssue, startCapture, stopCapture } from "../../block-race/diagnostics";
+import { STORAGE_KEY } from "../../block-race/store";
+import type { GameSnapshot } from "./block-race-check";
+import { openCheckPanel } from "./block-race-check";
 
 const cfg = BLOCK_RACE_CONFIG;
 
@@ -300,7 +304,8 @@ function renderPanel(cur: RunView): string {
       : `${BREAK_FAIL_TEXT[bomb.reason!]}${extra}`;
     bombHtml = `<button class="br-btn br-bomb-btn" disabled>
         <span class="br-bomb-icon" style="background-image:${SPRITES.bomb[ui.team]}"></span>爆弾を置けません<small>${msg}</small>
-      </button>`;
+      </button>
+      <button class="brc-open-inline brc-open">爆弾が置けない？ 動作チェック</button>`;
   }
 
   // 下：選んだマスの説明
@@ -390,6 +395,7 @@ function renderAdmin(): string {
     <div class="br-admin-btns">
       <button class="br-btn br-new">新しいステージを始める</button>
       <button class="br-btn br-wipe">デモデータをすべて消す</button>
+      <button class="br-btn brc-open">動作チェック</button>
     </div>
     ${confirm}`;
 }
@@ -451,7 +457,7 @@ function moveDrone(team: TeamId, path: CellKey[], then?: () => void): void {
   }, step * i));
   later(() => {
     busy = false;
-    store.setDrone(team, path[path.length - 1]);
+    safely("ドローンの位置", () => store.setDrone(team, path[path.length - 1]));
     render();
     then?.();
   }, step * path.length + 20);
@@ -465,7 +471,9 @@ function placeBomb(): void {
   const at = droneAt(team);
   const check = checkBomb(cur.stage, cfg, cur.state, team, at);
   if (!check.ok) {
-    toast(check.reason === "no_target" ? BREAK_FAIL_TEXT.no_target : BREAK_FAIL_TEXT[check.reason!]);
+    const msg = check.reason === "no_target" ? BREAK_FAIL_TEXT.no_target : BREAK_FAIL_TEXT[check.reason!];
+    recordIssue("bomb", `${TEAM_LABEL[team]}：${msg}（保有 ${cur.state.teams[team].points}pt・ドローン ${cellLabel(at)}）`);
+    toast(msg);
     return;
   }
   const flames = blastPath(cur.stage, cfg, cur.state.opened, team, at);
@@ -479,7 +487,12 @@ function placeBomb(): void {
 
   later(() => {
     busy = false;
-    store.addBomb(ui.player[team], team, at);
+    if (!safely("爆弾", () => store.addBomb(ui.player[team], team, at))) {
+      // 保存に失敗：置いた爆弾を片づけて、元の状態に戻す
+      bombEl?.remove();
+      render();
+      return;
+    }
     ui.selected = null;
     render(); // ここでブロックが道に変わる
     explode(at, flames, check.targets.map((h) => h.key), check.cost, team);
@@ -566,7 +579,14 @@ export async function importFiles(files: File[]): Promise<void> {
   for (const file of files) {
     try {
       const rec = await parseFlightLog(file);
-      const res = store.addFlightRecord(who, rec);
+      let res: ReturnType<typeof store.addFlightRecord>;
+      try {
+        res = store.addFlightRecord(who, rec);
+      } catch (e) {
+        ng.push(`${file.name}：保存できない（${e instanceof Error ? e.message : String(e)}）`);
+        recordIssue("storage", `飛行ログを保存できませんでした：${e instanceof Error ? e.message : String(e)}`);
+        continue;
+      }
       if (res.ok) {
         ok += 1;
         minutes += Math.floor(rec.duration_sec / 60);
@@ -574,7 +594,9 @@ export async function importFiles(files: File[]): Promise<void> {
         ng.push(`${file.name}：${res.reason === "duplicate" ? "登録済み" : res.reason === "overlap" ? "時間が重なる" : "登録できない"}`);
       }
     } catch (e) {
-      ng.push(`${file.name}：読み取れない（${e instanceof Error ? e.message : String(e)}）`);
+      const why = !window.isSecureContext ? "http で開いているため読み込めません。https で開いてください" : e instanceof Error ? e.message : String(e);
+      ng.push(`${file.name}：読み取れない（${why}）`);
+      recordIssue("import", `${file.name}：${why}`);
     }
   }
   render();
@@ -623,12 +645,17 @@ function onClick(ev: Event): void {
   if (el.matches(".br-back")) { location.hash = "#/home"; return; }
   if (el.matches(".br-howto")) { openIntro(root, () => {}); return; }
   if (el.matches(".br-win-close")) { (root.querySelector(".br-win") as HTMLElement).hidden = true; return; }
-  if (busy) return; // 移動中・爆発待ちは、ほかの操作を受け付けない
+  if (el.matches(".brc-open")) { openCheckPanel(root, snapshot); return; }
+  if (busy) {
+    // 移動中・爆発待ちは、ほかの操作を受け付けない（黙って無視すると「置けない」と感じるので知らせる）
+    if (el.matches(".br-bomb-btn") || el.dataset.key) toast("ドローンの移動中・爆発待ちです。少し待ってからもう一度");
+    return;
+  }
   if (el.dataset.team) { ui.team = el.dataset.team as TeamId; ui.selected = null; render(); return; }
   if (el.dataset.player) { ui.player[ui.team] = el.dataset.player; render(); return; }
   if (el.dataset.min) {
     const m = Number(el.dataset.min);
-    store.addDemoFlight(ui.player[ui.team], m);
+    if (!safely("飛行の記録", () => store.addDemoFlight(ui.player[ui.team], m))) { render(); return; }
     render();
     toast(`${nameOf(ui.player[ui.team])} が ${m}分飛行（デモ）`);
     return;
@@ -640,7 +667,7 @@ function onClick(ev: Event): void {
   if (el.matches(".br-wipe")) { ui.confirm = "wipe"; render(); return; }
   if (el.matches(".br-cancel")) { ui.confirm = null; render(); return; }
   if (el.dataset.ok === "new") {
-    store.startNewRun();
+    if (!safely("新しいステージ", () => store.startNewRun())) return;
     ui.confirm = null;
     ui.selected = null;
     (root.querySelector(".br-win") as HTMLElement).hidden = true;
@@ -658,7 +685,38 @@ function onClick(ev: Event): void {
   }
 }
 
+/** 保存などを実行し、失敗したら記録して知らせる（画面が止まらないように）。成功なら true */
+function safely(what: string, fn: () => void): boolean {
+  try {
+    fn();
+    return true;
+  } catch (e) {
+    const msg = `${what}を保存できませんでした（${e instanceof Error ? e.message : String(e)}）`;
+    recordIssue("storage", msg);
+    toast(`${msg}。「動作チェック」で原因を確認できます`);
+    return false;
+  }
+}
+
+/** 動作チェックに渡す、いまのゲームの状態 */
+function snapshot(): GameSnapshot {
+  const cur = view.current;
+  const team = ui.team;
+  const at = droneAt(team);
+  const bomb = checkBomb(cur.stage, cfg, cur.state, team, at);
+  const bc = breakableCells(cur.stage, cfg, cur.state, team);
+  const reason = bomb.ok ? null : bomb.reason === "no_target" ? BREAK_FAIL_TEXT.no_target : BREAK_FAIL_TEXT[bomb.reason!];
+  return {
+    mode: "従来版", team: TEAM_LABEL[team], player: nameOf(ui.player[team]),
+    points: cur.state.teams[team].points, drone: cellLabel(at),
+    bombOk: bomb.ok, bombReason: reason, bombReasonCode: bomb.reason ?? null,
+    breakable: bc.length, affordable: bc.filter((b) => b.affordable).length,
+    ended: !!cur.state.winner, busy, storageKey: STORAGE_KEY,
+  };
+}
+
 export function mount(parent: HTMLElement, _ctx: RouterContext): void {
+  startCapture();
   store = new RaceStore();
   busy = false;
   const roster: Player[] = store.load().roster;
@@ -716,6 +774,7 @@ export function mount(parent: HTMLElement, _ctx: RouterContext): void {
 }
 
 export function unmount(): void {
+  if (root) stopCapture();
   window.clearTimeout(toastTimer);
   for (const id of timers) window.clearTimeout(id);
   timers.clear();

@@ -12,6 +12,8 @@ import { BLOCK_RACE_CONFIG, DEMO_ROSTER } from "./config";
 import type { BlockRaceConfig, Player, TeamId } from "./config";
 import type { BreakEvent } from "./engine";
 import type { RaceLog } from "./points";
+import { newId, safeStorage } from "./env";
+import { recordIssue } from "./diagnostics";
 
 export const STORAGE_KEY = "drone-territory-block-race-v1";
 
@@ -34,16 +36,14 @@ type Clock = () => Date;
 
 export type AddResult = { ok: true } | { ok: false; reason: "duplicate" | "overlap" | "unknown_player" };
 
-function newId(): string {
-  return crypto.randomUUID();
-}
+
 
 export class RaceStore {
   private clock: Clock;
   private lastMs = 0;
 
   constructor(
-    private storage: Storage = localStorage,
+    private storage: Storage = safeStorage(),
     private config: BlockRaceConfig = BLOCK_RACE_CONFIG,
     clock?: Clock,
   ) {
@@ -69,7 +69,12 @@ export class RaceStore {
     }
     // 初回は作った内容をすぐ保存する（ステージ ID が読み込みのたびに変わらないように）
     const d = this.fresh();
-    this.save(d);
+    // 初回の保存に失敗しても遊べるようにする（理由は動作チェックで見せる）
+    try {
+      this.save(d);
+    } catch (e) {
+      recordIssue("storage", `保存できませんでした：${e instanceof Error ? e.message : String(e)}`);
+    }
     return d;
   }
 
@@ -82,6 +87,7 @@ export class RaceStore {
     };
   }
 
+  /** 保存。失敗したら例外（呼んだ側で「保存できなかった」と知らせる） */
   private save(d: RaceData): void {
     this.storage.setItem(STORAGE_KEY, JSON.stringify(d));
   }
