@@ -14,6 +14,7 @@ import { boardStage, breakableTotal, getStrategyStage } from "../src/block-race/
 import type { BoardOwner } from "../src/block-race/strategy/stage";
 import { STRATEGY_STORAGE_KEY, StrategyStore } from "../src/block-race/strategy/store";
 import * as screen from "../src/ui/screens/block-race-strategy";
+import { STRATEGY_PREFS_KEY } from "../src/ui/screens/block-race-strategy-team";
 import * as menu from "../src/ui/screens/menu";
 import { joinTeam, reset as resetMe, setDisplayName } from "../src/store/me";
 
@@ -325,6 +326,10 @@ describe("バランス：ゴールを選べるルール", () => {
 
 describe("画面（#/block-race-strategy）", () => {
   const ctx = { navigate: () => {}, back: () => {} };
+  beforeEach(() => {
+    // この describe はデモの使い方（1台で両チームを操作）で確かめる。自陣の選択は下の describe
+    localStorage.setItem(STRATEGY_PREFS_KEY, JSON.stringify({ team: "A", player: "a1", bothTeams: true }));
+  });
   afterEach(() => {
     screen.unmount();
     vi.useRealTimers();
@@ -437,6 +442,85 @@ describe("画面（#/block-race-strategy）", () => {
     const v = buildStrategySession(d, st.peekNow(d));
     expect(v.current.boards.A.state.earned).toBe(300);
     expect(v.lifetimeDemo.a1).toEqual({ flights: 10, minutes: 300 });
+  });
+
+});
+
+describe("自陣の選択と、相手の盤面は見るだけ", () => {
+  const ctx = { navigate: () => {}, back: () => {} };
+  const prefs = () => JSON.parse(localStorage.getItem(STRATEGY_PREFS_KEY) ?? "null");
+  afterEach(() => {
+    screen.unmount();
+    vi.useRealTimers();
+  });
+
+  it("最初に「あなたのチームは？」が出て、選んだチームだけ操作できる", () => {
+    vi.useFakeTimers();
+    screen.mount(document.body, ctx);
+    vi.advanceTimersByTime(3000);
+    const go = () => document.querySelector(".brs-pick-go") as HTMLButtonElement;
+    expect(document.querySelector(".brs-pick")!.textContent).toContain("あなたのチームは？");
+    expect(go().disabled).toBe(true);
+    (document.querySelector('[data-pick="B"]') as HTMLElement).click();
+    expect([...document.querySelectorAll("[data-pick-player]")].map((e) => (e as HTMLElement).dataset.pickPlayer)).toEqual(["b1", "b2", "b3"]);
+    (document.querySelector('[data-pick-player="b2"]') as HTMLElement).click();
+    go().click();
+    expect(document.querySelector(".brs-pick")).toBeNull();
+    expect(prefs()).toEqual({ team: "B", player: "b2", bothTeams: false });
+    // 自陣（B）だけ操作できる。相手（A）の盤面は見るだけで、切り替えボタンも人の選択も出ない
+    expect(document.querySelectorAll(".brs-col-B [data-key]").length).toBe(169);
+    expect(document.querySelectorAll(".brs-col-A [data-key]").length).toBe(0);
+    expect(document.querySelector('[data-take="A"]')).toBeNull();
+    expect(document.querySelector(".brs-col-A .brs-rival")!.textContent).toContain("見るだけ");
+    expect(document.querySelector('[data-player="a1"]')).toBeNull();
+    expect(document.querySelector(".brs-col-B .brs-op")!.textContent).toContain("B2");
+    expect(document.querySelector('.brs-tab[data-view="B"]')!.textContent).toContain("自陣");
+    // スマホのタブで相手の盤面を見ることはできる（見るだけ）
+    (document.querySelector('.brs-tab[data-view="A"]') as HTMLElement).click();
+    expect((document.querySelector(".brs-arena") as HTMLElement).dataset.view).toBe("A");
+    expect(document.querySelector(".brs-col-A .brs-viewonly")!.textContent).toContain("相手チームの盤面は見るだけ");
+  });
+
+  it("読み込み直しても自陣は残り、選択の画面は出ない", () => {
+    vi.useFakeTimers();
+    localStorage.setItem(STRATEGY_PREFS_KEY, JSON.stringify({ team: "B", player: "b3", bothTeams: false }));
+    screen.mount(document.body, ctx);
+    vi.advanceTimersByTime(3000);
+    expect(document.querySelector(".brs-pick")).toBeNull();
+    expect(document.querySelector(".brs-col-B .brs-op")!.textContent).toContain("B3");
+    expect(document.querySelectorAll(".brs-col-A [data-key]").length).toBe(0);
+  });
+
+  it("「1台で両チームを操作する」をオンにすると相手も操作でき、オフで自陣に戻る", () => {
+    vi.useFakeTimers();
+    localStorage.setItem(STRATEGY_PREFS_KEY, JSON.stringify({ team: "A", player: "a1", bothTeams: false }));
+    screen.mount(document.body, ctx);
+    const toggle = () => document.querySelector(".brs-both-toggle") as HTMLInputElement;
+    toggle().checked = true;
+    toggle().dispatchEvent(new Event("change", { bubbles: true }));
+    expect(prefs().bothTeams).toBe(true);
+    (document.querySelector('[data-take="B"]') as HTMLElement).click();
+    expect(document.querySelectorAll(".brs-col-B [data-key]").length).toBe(169);
+    toggle().checked = false;
+    toggle().dispatchEvent(new Event("change", { bubbles: true }));
+    expect(document.querySelectorAll(".brs-col-A [data-key]").length).toBe(169);
+    expect(document.querySelectorAll(".brs-col-B [data-key]").length).toBe(0);
+    expect(document.querySelector('[data-take="B"]')).toBeNull();
+  });
+
+  it("「チームを選び直す」で選択の画面が開き、実験版のリセットで自陣の設定も消える", () => {
+    vi.useFakeTimers();
+    localStorage.setItem(STRATEGY_PREFS_KEY, JSON.stringify({ team: "A", player: "a1", bothTeams: false }));
+    screen.mount(document.body, ctx);
+    (document.querySelector(".brs-repick") as HTMLElement).click();
+    expect(document.querySelector(".brs-pick .brs-pick-team.is-on")!.textContent).toContain("Team A");
+    (document.querySelector('[data-pick="B"]') as HTMLElement).click();
+    (document.querySelector(".brs-pick-go") as HTMLElement).click();
+    expect(prefs().team).toBe("B");
+    (document.querySelector(".br-wipe") as HTMLElement).click();
+    (document.querySelector('[data-ok="wipe"]') as HTMLElement).click();
+    expect(prefs()).toBeNull();
+    expect(document.querySelector(".brs-pick")).not.toBeNull();
   });
 
   it("メニューから開ける（従来版の入口も残る）", async () => {

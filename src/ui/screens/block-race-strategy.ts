@@ -6,6 +6,7 @@
 //     「ゴールの状況」をまとめる
 //   - ゴールへの道が開いても自動では終わらず、「今ゴールする」か「さらに壊す」かを選ぶ
 //   - ステージが終わったら、両チームの成績と「勝敗の分かれ目」を比べる結果画面を出す
+//   - 最初に「自陣（自分のチーム）」を選ぶ。相手の盤面は見るだけ（デモ用に、1台で両チームを動かす設定もある）
 // ドット絵・爆発・ドローンの移動などの演出は従来版のもの（block-race.css・sprites.ts）をそのまま使う。
 // 画面は「出来事を保存 → 全部を再生して描き直す」だけ。ルールは src/block-race/strategy/ にある。
 import type { RouterContext } from "../router";
@@ -34,11 +35,17 @@ import { introSeen, openIntro, resetIntroSeen, showLoading } from "./block-race-
 import { STRATEGY_INTRO_SEEN_KEY, strategyIntroPages } from "./block-race-strategy-intro";
 import { recordIssue, startCapture, stopCapture } from "../../block-race/diagnostics";
 import type { GameSnapshot } from "./block-race-check";
+import { clearPrefs, loadPrefs, openTeamPicker, savePrefs } from "./block-race-strategy-team";
+import type { TeamPrefs } from "./block-race-strategy-team";
 import { openCheckPanel } from "./block-race-check";
 
 type RecordsTab = "result" | "people" | "log";
 
 type UiState = {
+  /** 自陣（最初に選んだ自分のチーム）。まだ選んでいなければ null */
+  home: TeamId | null;
+  /** デモ用：1台で両チームを操作する（オフなら自陣だけ操作でき、相手の盤面は見るだけ） */
+  bothTeams: boolean;
   /** 操作しているチーム（＝操作する人のチーム） */
   team: TeamId;
   player: Record<TeamId, string>;
@@ -71,6 +78,8 @@ const STEP_MS = 90;
 
 const TEAM_LABEL: Record<TeamId, string> = { A: "Team A", B: "Team B" };
 const other = (t: TeamId): TeamId => (t === "A" ? "B" : "A");
+/** そのチームの盤面を操作してよいか（自陣、または「1台で両チームを操作する」がオン） */
+const canOperate = (t: TeamId): boolean => !ui.home || ui.bothTeams || ui.home === t;
 
 function later(fn: () => void, ms: number): void {
   const id = window.setTimeout(() => {
@@ -252,7 +261,7 @@ function renderTabs(): string {
     const status = s.goalAt ? "GOAL" : ended(t) ? "終了" : s.goalOpen ? "ゴール可" : "攻略中";
     return `
       <button class="brs-tab br-team-${t}${ui.view === t ? " is-on" : ""}" data-view="${t}" aria-pressed="${ui.view === t}">
-        <span class="brs-tab-name">${TEAM_LABEL[t]}${ui.team === t ? `<i>操作中</i>` : ""}</span>
+        <span class="brs-tab-name">${TEAM_LABEL[t]}${ui.home === t ? `<i>自陣</i>` : ui.team === t ? `<i>操作中</i>` : ui.home ? `<i class="is-rival">相手</i>` : ""}</span>
         <span class="brs-tab-total"><b class="num">${b.score.total}</b><small>点</small></span>
         <span class="brs-tab-sub">使用 ${s.spent}/${s.cap}pt ・${status}</span>
         <span class="brs-mini"><span style="width:${pct(s.spent, s.cap)}%"></span></span>
@@ -407,7 +416,9 @@ function renderActions(t: TeamId): string {
   const b = board(t);
   const r = rules();
   if (ui.team !== t) {
-    return `<p class="brs-viewonly">この盤面は見るだけです。操作するには「この盤面を操作する」か、下で ${TEAM_LABEL[t]} の人を選んでください。</p>`;
+    return canOperate(t)
+      ? `<p class="brs-viewonly">この盤面は見るだけです。操作するには「この盤面を操作する」か、下で ${TEAM_LABEL[t]} の人を選んでください。</p>`
+      : `<p class="brs-viewonly">相手チームの盤面は見るだけです（あなたの自陣は ${TEAM_LABEL[ui.home!]}）。</p>`;
   }
   const at = droneAt(t);
   const bomb = checkStrategyBomb(b.state, r, ended(t), at);
@@ -460,10 +471,13 @@ function renderColumn(t: TeamId): string {
   const mine = ui.team === t;
   const head = mine
     ? `<span class="brs-op">操作中：<b>${esc(nameOf(ui.player[t]))}</b></span>`
-    : `<button class="br-btn brs-take" data-take="${t}">この盤面を操作する</button>`;
+    : canOperate(t)
+      ? `<button class="br-btn brs-take" data-take="${t}">この盤面を操作する</button>`
+      : `<span class="brs-rival">相手チーム・見るだけ</span>`;
+  const tag = ui.home === t ? "自陣" : ui.home ? "相手" : "専用の盤面";
   return `
     <div class="brs-col-head">
-      <span class="br-team-name">${TEAM_LABEL[t]}<small>専用の盤面</small></span>
+      <span class="br-team-name">${TEAM_LABEL[t]}<small>${tag}</small></span>
       <span class="br-team-meta">${members}人${mult !== 1 ? ` ・倍率×${mult.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")}` : ""}</span>
       ${head}
     </div>
@@ -478,7 +492,7 @@ function renderColumn(t: TeamId): string {
 
 function renderOperate(): string {
   const r = rules();
-  const groups = TEAM_IDS.map((t) => {
+  const groups = TEAM_IDS.filter(canOperate).map((t) => {
     const chips = view.roster.filter((p) => p.team === t).map((p) => {
       const on = ui.team === t && ui.player[t] === p.id;
       return `<button class="br-chip br-team-${t}${on ? " is-on" : ""}" data-player="${p.id}" aria-pressed="${on}">${esc(p.name)}</button>`;
@@ -511,8 +525,13 @@ function renderOperate(): string {
         : `次のブロックまで あと <b>${short}pt</b>（約${minutesForPoints(short, multOf(t))}分の飛行）。まず飛行を記録しよう。`;
     }
   }
+  const homeLine = ui.home
+    ? `<p class="brs-home">自陣：<b class="br-team-${ui.home}">${TEAM_LABEL[ui.home]}</b>${ui.bothTeams ? "（デモ：両チームを操作できます）" : "（相手の盤面は見るだけ）"}
+        <button class="br-btn brs-repick">チームを選び直す</button></p>`
+    : "";
   return `
     <h2 class="brs-h">操作</h2>
+    ${homeLine}
     <div class="br-row"><span class="br-label">操作する人</span><div class="brs-people-wrap">${groups}</div></div>
     <div class="br-row"><span class="br-label">${esc(nameOf(ui.player[t]))} の飛行を記録</span>
       <div class="br-chips">${flights}
@@ -698,6 +717,7 @@ function renderAdmin(): string {
     <h2 class="brs-h">デモ用</h2>
     ${skips}
     <label class="br-toggle"><input type="checkbox" class="br-route-toggle"${ui.showRoute ? " checked" : ""}> 最安ルートの目安を表示（白い点）</label>
+    <label class="br-toggle"><input type="checkbox" class="brs-both-toggle"${ui.bothTeams ? " checked" : ""}> 1台で両チームを操作する（オフなら相手の盤面は見るだけ）</label>
     <div class="br-admin-btns">
       <button class="br-btn br-new">新しいステージを始める</button>
       <button class="br-btn br-wipe">実験版をリセット</button>
@@ -1045,10 +1065,20 @@ function onClick(ev: Event): void {
     if (el.matches(".br-bomb-btn") || el.dataset.key || el.dataset.goal || el.dataset.goalOk) toast("ドローンの移動中・爆発待ちです。少し待ってからもう一度");
     return;
   }
-  if (el.dataset.take) { switchTeam(el.dataset.take as TeamId); toast(`${TEAM_LABEL[ui.team]}（${nameOf(ui.player[ui.team])}）を操作します`); return; }
+  if (el.matches(".brs-repick")) { openPicker(); return; }
+  if (el.dataset.take) {
+    const t = el.dataset.take as TeamId;
+    if (!canOperate(t)) { toast("相手チームの盤面は見るだけです"); return; }
+    switchTeam(t);
+    toast(`${TEAM_LABEL[ui.team]}（${nameOf(ui.player[ui.team])}）を操作します`);
+    return;
+  }
   if (el.dataset.player) {
     const p = view.roster.find((x) => x.id === el.dataset.player);
-    if (p) switchTeam(p.team, p.id);
+    if (p && canOperate(p.team)) {
+      switchTeam(p.team, p.id);
+      if (p.team === ui.home) persistPrefs();
+    }
     return;
   }
   if (el.dataset.goal) { openGoalConfirm(el.dataset.goal as TeamId); return; }
@@ -1093,13 +1123,44 @@ function onClick(ev: Event): void {
   if (el.dataset.ok === "wipe") {
     store.wipe();
     resetIntroSeen(STRATEGY_INTRO_SEEN_KEY);
+    clearPrefs();
+    ui.home = null;
+    ui.bothTeams = false;
     ui.confirm = null;
     ui.selected = null;
     ui.resultShown = null;
     ui.goalDeferred = { A: false, B: false };
     render();
     toast("戦略版のデモデータを消しました");
+    openPicker();
   }
+}
+
+/** 自陣の設定を画面に反映する */
+function applyPrefs(p: TeamPrefs): void {
+  ui.home = p.team;
+  ui.bothTeams = p.bothTeams;
+  ui.team = p.team;
+  ui.view = p.team;
+  ui.selected = null;
+  if (view?.roster.some((x) => x.id === p.player && x.team === p.team)) ui.player[p.team] = p.player;
+}
+
+function persistPrefs(): void {
+  if (ui.home) savePrefs({ team: ui.home, player: ui.player[ui.home], bothTeams: ui.bothTeams });
+}
+
+/** 「あなたのチームは？」を開く。選んだら反映して、then を呼ぶ（初回は遊び方へ） */
+function openPicker(then?: () => void): void {
+  if (!root) return;
+  root.querySelector(".brs-pick")?.remove();
+  const current: TeamPrefs | null = ui.home ? { team: ui.home, player: ui.player[ui.home], bothTeams: ui.bothTeams } : null;
+  openTeamPicker(root, view.roster, current, (p) => {
+    applyPrefs(p);
+    render();
+    toast(`自陣は ${TEAM_LABEL[p.team]}（${nameOf(ui.player[p.team])}）${p.bothTeams ? "。デモ：両チームを操作できます" : "。相手の盤面は見るだけです"}`);
+    then?.();
+  });
 }
 
 function safely(what: string, fn: () => void): boolean {
@@ -1135,7 +1196,10 @@ export function mount(parent: HTMLElement, _ctx: RouterContext): void {
   store = new StrategyStore(undefined, STRATEGY_CONFIG);
   busy = false;
   const roster: Player[] = store.load().roster;
+  const prefs = loadPrefs();
   ui = {
+    home: null,
+    bothTeams: false,
     team: "A",
     player: {
       A: roster.find((p) => p.team === "A")?.id ?? "",
@@ -1149,6 +1213,13 @@ export function mount(parent: HTMLElement, _ctx: RouterContext): void {
     confirm: null,
     resultShown: null,
   };
+  if (prefs) {
+    ui.home = prefs.team;
+    ui.bothTeams = prefs.bothTeams;
+    ui.team = prefs.team;
+    ui.view = prefs.team;
+    if (roster.some((p) => p.id === prefs.player && p.team === prefs.team)) ui.player[prefs.team] = prefs.player;
+  }
 
   root = document.createElement("div");
   root.className = "br-screen brs-screen";
@@ -1181,6 +1252,13 @@ export function mount(parent: HTMLElement, _ctx: RouterContext): void {
   root.addEventListener("change", (ev) => {
     const t = ev.target as HTMLInputElement;
     if (t.matches(".br-route-toggle")) { ui.showRoute = t.checked; render(); }
+    if (t.matches(".brs-both-toggle")) {
+      ui.bothTeams = t.checked;
+      if (!ui.bothTeams && ui.home) { ui.team = ui.home; ui.view = ui.home; ui.selected = null; }
+      persistPrefs();
+      render();
+      toast(ui.bothTeams ? "デモ：1台で両チームを操作できます" : "相手チームの盤面は見るだけにしました");
+    }
     if (t.matches(".br-file-input") && t.files?.length) {
       const files = [...t.files];
       t.value = "";
@@ -1191,10 +1269,16 @@ export function mount(parent: HTMLElement, _ctx: RouterContext): void {
   // 残り時間・Speed の見込みを1分ごとに更新する（操作中は待つ）
   tickTimer = window.setInterval(() => { if (!busy) render(); }, 60000);
 
-  showLoading(root, reducedMotion() ? 300 : LOADING_MS, () => {
+  // ローディング → （まだなら）自陣を選ぶ → （初回なら）遊び方
+  const intro = () => {
     if (root && !introSeen(STRATEGY_INTRO_SEEN_KEY)) {
       openIntro(root, () => {}, rules(), { pages: strategyIntroPages(rules()), seenKey: STRATEGY_INTRO_SEEN_KEY, label: "Block Race 戦略版の遊び方" });
     }
+  };
+  showLoading(root, reducedMotion() ? 300 : LOADING_MS, () => {
+    if (!root) return;
+    if (!ui.home) openPicker(intro);
+    else intro();
   });
 }
 

@@ -185,6 +185,36 @@
   padding: 2px 3px; border-radius: 3px; background: var(--tc); color: #fff; vertical-align: 1px;
 }
 
+/* ---- 自陣の選択（最初に出る）・相手の盤面は見るだけ ---- */
+.brs-pick { z-index: 30; }
+.brs-pick-card { width: min(420px, 100%); border-color: var(--line); }
+.brs-pick-card.br-team-A, .brs-pick-card.br-team-B { border-color: var(--tc); }
+.brs-pick-title { font: 900 22px/1.2 ui-monospace, Menlo, monospace; letter-spacing: .04em; margin: 4px 0 6px; }
+.brs-pick-lead { margin: 0 0 12px; font-size: 13px; color: var(--text-sub); line-height: 1.5; }
+.brs-pick-teams { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.brs-pick-team {
+  display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 12px 8px;
+  border-radius: 12px; background: var(--surface-2); color: var(--text); border: 3px solid transparent;
+}
+.brs-pick-team b { font-size: 18px; color: var(--tc); }
+.brs-pick-team small { font-size: 11px; color: var(--text-sub); }
+.brs-pick-team.is-on { border-color: var(--tc); background: color-mix(in srgb, var(--tc) 14%, var(--surface)); }
+.brs-pick-team:active { transform: scale(.97); }
+.brs-pick-drone { width: 56px; height: 56px; background-size: 100% 100%; image-rendering: pixelated; animation: br-hover 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .brs-pick-drone { animation: none; } }
+.brs-pick-sub { margin: 12px 0 6px; font-size: 12px; font-weight: 700; color: var(--text-sub); text-align: left; }
+.brs-pick-people { justify-content: center; }
+.brs-pick-people .br-chip.is-on { background: var(--tc); color: #fff; }
+.brs-pick-both { justify-content: center; font-size: 12px; color: var(--text-sub); margin-top: 8px; }
+.brs-pick-go { width: 100%; min-height: 48px; margin-top: 8px; font-size: 16px; font-weight: 800; }
+.brs-pick-card.br-team-A .brs-pick-go, .brs-pick-card.br-team-B .brs-pick-go { background: var(--tc); color: #fff; }
+.brs-pick-go:disabled { background: var(--surface-2); color: var(--text-sub); }
+.brs-rival { margin-left: auto; font-size: 12px; padding: 4px 8px; border-radius: 6px; border: 1px dashed var(--line); color: var(--text-sub); }
+.brs-tab-name i.is-rival { background: none; color: var(--text-sub); border: 1px solid var(--line); }
+.brs-home { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 4px; font-size: 12px; color: var(--text-sub); }
+.brs-home b { color: var(--tc); }
+.brs-home .br-btn { min-height: 32px; font-size: 12px; margin-left: auto; }
+
 /* ---- スマホ：表示しているチームの盤面だけを大きく ---- */
 @media (max-width: 899px) {
   .brs-arena[data-view="A"] .brs-col-B, .brs-arena[data-view="B"] .brs-col-A { display: none; }
