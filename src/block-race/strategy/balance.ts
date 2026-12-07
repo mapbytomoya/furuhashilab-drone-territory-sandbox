@@ -166,6 +166,27 @@ export function simulate(rules: StrategyConfig, def: StrategyStageDef, extra: nu
 }
 
 /**
+ * 道を先に開けてから壊す（ゴールを選べるルール用）。
+ * まず速攻の計画どおりにゴールへの道を開け、ゴールは宣言せずに、残りの使用枠で extra 個まで
+ * 1pt あたりの破壊数が多い所から壊していく。ゴールの宣言は最後の爆弾のあと（＝ Speed はそこで決まる）。
+ * 道が開くとゴールの周りのブロックにも手が届くので、寄り道（simulate）より効率よく壊せることがある。
+ */
+export function simulateOpenFirst(rules: StrategyConfig, def: StrategyStageDef, extra = Infinity, seed = "balance"): Plan {
+  const stage = boardStage(def, { kind: "team", team: "A" });
+  const start: Pos = { opened: {}, spent: 0, broken: 0, dropped: 0, bombs: 0, path: [] };
+  const fast = rush(stage, rules, seed, start);
+  if (!fast) return { spent: 0, broken: 0, goal: false, dropped: 0, bombs: 0 };
+  let p = follow(stage, rules, seed, start, fast.path);
+  const base = p.broken;
+  while (p.broken - base < extra) {
+    const opts = optionsAt(stage, rules, p).sort((a, b) => b.keys.length / b.cost - a.keys.length / a.cost || a.cost - b.cost);
+    if (!opts.length) break;
+    p = apply(stage, rules, seed, p, opts[0]);
+  }
+  return { spent: p.spent, broken: p.broken, goal: true, dropped: p.dropped, bombs: p.bombs };
+}
+
+/**
  * 1日に rate pt 稼ぐチームが、その攻略をしたときの得点。
  * 飛んで稼ぐ必要がある量 = 使った分 − 拾った分（拾ったポイントは保有に戻るので、その分は飛ばなくてよい）。
  * 期間内に稼ぎきれないときは、期間内に稼げた割合だけ壊せたものとし、ゴールは0点とする（目安）。

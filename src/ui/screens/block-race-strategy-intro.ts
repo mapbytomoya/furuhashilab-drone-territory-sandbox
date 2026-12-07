@@ -34,12 +34,12 @@ export function strategyIntroPages(cfg: StrategyConfig = STRATEGY_CONFIG): Page[
     },
     {
       title: "速さ＋壊した数で勝負",
-      body: `得点は ${n(cfg.score.speedMax + cfg.score.destructionMax)} 点満点。Speed（早くゴールするほど高い・最大${n(cfg.score.speedMax)}点）と Destruction（壊したブロックが多いほど高い・${target ? `${n(target)}個で` : "全部壊すと"}${n(cfg.score.destructionMax)}点）の合計です。ゴールするとその盤面は終了し、もう壊せません。急ぐか、寄り道して壊すか。`,
+      body: `得点は ${n(cfg.score.speedMax + cfg.score.destructionMax)} 点満点。Speed（早くゴールするほど高い・最大${n(cfg.score.speedMax)}点）と Destruction（壊したブロックが多いほど高い・${target ? `${n(target)}個で` : "全部壊すと"}${n(cfg.score.destructionMax)}点）の合計です。ゴールへの道が開いても自動では終わりません。「今ゴールして Speed を確定する」か「残りのポイントでさらに壊す」かを選べます。ゴールするとその盤面は終了し、もう壊せません。`,
       scene: base[4].scene,
     },
     {
       title: "結果は両チームが終わったら",
-      body: `両チームがゴールするか、${n(days)}日たったら、合計点の高いチームの勝ち（同点は引き分け）。期間内にゴールできないと Speed は0点です。飛行の記録と個人の通算は、ゴール後も上限に達した後も残ります。`,
+      body: `両チームがゴールするか、${n(days)}日たったら、合計点の高いチームの勝ち（同点は引き分け）。期間内にゴールしないと（道が開いていても「ゴールする」を押さないと）Speed は0点です。飛行の記録と個人の通算は、ゴール後も上限に達した後も残ります。`,
       scene: base[4].scene,
     },
   ];

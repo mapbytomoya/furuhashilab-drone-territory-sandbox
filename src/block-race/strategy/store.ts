@@ -1,7 +1,7 @@
 // 戦略版の端末内保存（localStorage）。
 //
 // 従来の Block Race（"drone-territory-block-race-v1"）・陣取り（"drone-territory-local"）とは別のキー。
-// 持つのは「出来事」だけ：飛行ログ・盤面への操作（爆弾）・ステージの開始・デモの時間送り。
+// 持つのは「出来事」だけ：飛行ログ・盤面への操作（爆弾・ゴールの宣言）・ステージの開始・デモの時間送り。
 // 盤面・ポイント・破壊数・得点は保存せず、毎回再生して作る。
 //
 // - ステージには開始時点のルール（rules）を丸ごと写して持つ。あとで設定ファイルを変えても、
@@ -11,12 +11,12 @@
 import type { FlightRecord } from "../../flightlog/types";
 import { DEMO_ROSTER } from "../config";
 import type { Player } from "../config";
-import type { BreakEvent } from "../engine";
 import type { RaceLog } from "../points";
 import { newId, safeStorage } from "../env";
 import { recordIssue } from "../diagnostics";
 import { STRATEGY_CONFIG } from "./config";
 import type { StrategyConfig } from "./config";
+import type { StrategyAction } from "./engine";
 import type { BoardOwner } from "./stage";
 import { boardId } from "./stage";
 
@@ -35,7 +35,7 @@ export type StrategyRun = {
   drones?: Record<string, string>;
 };
 
-export type BoardAction = BreakEvent & { run_id: string; board_id: string };
+export type BoardAction = StrategyAction & { run_id: string; board_id: string };
 
 export type ClockSkip = { id: string; hours: number; real_at: string; run_id: string };
 
@@ -125,14 +125,19 @@ export class StrategyStore {
     return d.runs[d.runs.length - 1];
   }
 
-  /** デモ用：その人が m 分飛んだことにする（従来版と同じく、1件ごとに1日前の日付にして1日の上限を避ける） */
+  /** デモ用：その人が m 分飛んだことにする（その人が飛んでいない日の日付にして、1日の上限を避ける） */
   addDemoFlight(playerId: string, minutes: number): AddResult {
     const d = this.load();
     const p = d.roster.find((x) => x.id === playerId);
     if (!p) return { ok: false, reason: "unknown_player" };
-    const nth = d.logs.filter((l) => l.user_id === playerId && l.demo).length;
-    const start = new Date(Date.parse(this.peekNow(d)) - (nth + 1) * 24 * HOUR);
+    // その人がまだ飛んでいない日（日本時間）を、今から1日ずつさかのぼって探す。
+    // 1件ごとに n 日前にするだけだと、デモの時間送りの後で前の飛行と同じ日になり、
+    // 1日の上限で削られてしまうため（ポイントが入らないように見える）
+    const dayOf = (iso: string) => new Date(Date.parse(iso) + 9 * HOUR).toISOString().slice(0, 10);
+    const used = new Set(d.logs.filter((l) => l.user_id === playerId && !l.voided_at).map((l) => dayOf(l.started_at)));
+    const start = new Date(this.peekNow(d));
     start.setUTCHours(1, 0, 0, 0);
+    do start.setTime(start.getTime() - 24 * HOUR); while (used.has(dayOf(start.toISOString())));
     d.logs.push({
       id: newId(), user_id: p.id, team_id: p.team, file_sha256: `demo-${newId()}`,
       started_at: start.toISOString(), ended_at: new Date(start.getTime() + minutes * 60000).toISOString(),
@@ -170,6 +175,16 @@ export class StrategyStore {
     this.save(d);
   }
 
+  /** ゴールを宣言した出来事を1件保存する（道が開いているかは再生で確かめる） */
+  addGoal(playerId: string, owner: BoardOwner, cellKey: string): void {
+    const d = this.load();
+    d.actions.push({
+      id: newId(), run_id: this.currentRun(d).id, board_id: boardId(owner),
+      player_id: playerId, team_id: owner.team, cell_key: cellKey, created_at: this.now(d), kind: "goal",
+    });
+    this.save(d);
+  }
+
   setDrone(owner: BoardOwner, cellKey: string): void {
     const d = this.load();
     const run = this.currentRun(d);
@@ -184,6 +199,16 @@ export class StrategyStore {
     d.clock_skips.push({ id: newId(), hours, real_at: this.clock().toISOString(), run_id: run.id });
     run.demo_time = true;
     this.save(d);
+  }
+
+  /** デモ用：ステージの終了時刻まで時間を進める（ステージ終了のシミュレーション） */
+  skipToEnd(): number {
+    const d = this.load();
+    const left = Date.parse(this.currentRun(d).ends_at) - Date.parse(this.peekNow(d));
+    if (left <= 0) return 0;
+    const hours = left / HOUR + 1 / 60; // 終了時刻ちょうどを1分だけ越える
+    this.skipTime(hours);
+    return hours;
   }
 
   /** 新しいステージ（両チームに同じ初期盤面）。飛行ログ・操作の記録は消さない */

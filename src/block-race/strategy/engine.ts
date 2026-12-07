@@ -5,6 +5,7 @@
 // ここで足しているのは次の3つだけ：
 //   - 使用枠：ステージ内で使ったポイントの累計が spendCap を超えないようにする
 //   - 期間：ステージの終了時刻を過ぎた操作は無効。ゴールしたらその盤面の攻略は終了
+//   - ゴールの選択：道が開いても自動では終わらない。「ゴール」の操作で Speed が確定する（rules.goalChoice）
 //   - 得点：Speed Score ＋ Destruction Score と、勝敗の判定
 import type { Player, TeamId } from "../config";
 import { TEAM_IDS } from "../config";
@@ -18,12 +19,16 @@ import type { StrategyConfig } from "./config";
 import type { BoardOwner } from "./stage";
 import { breakableTotal } from "./stage";
 
-export type StrategyFailReason = BreakFailReason | "stage_over" | "cap_reached";
+export type StrategyFailReason = BreakFailReason | "stage_over" | "cap_reached" | "goal_closed";
+
+/** 盤面への操作：爆弾・ブロック1個・ゴールの宣言 */
+export type StrategyAction = Omit<BreakEvent, "kind"> & { kind?: "break" | "bomb" | "goal" };
 
 export const STRATEGY_FAIL_TEXT: Partial<Record<StrategyFailReason, string>> = {
   game_over: "この盤面はゴール済みです（ゴール後は壊せません）",
   stage_over: "ステージの期間が終わりました",
   cap_reached: "このステージの使用上限に達しました",
+  goal_closed: "まだゴールへの道が開いていません",
 };
 
 /** ステージの期間（開始・終了の時刻） */
@@ -51,6 +56,9 @@ export type BoardState = {
   broken: number;
   /** 初期盤面の壊せるブロックの総数 */
   breakable: number;
+  /** ゴールへの道が開いているか（開いてもゴールするかはプレイヤーが選ぶ） */
+  goalOpen: boolean;
+  goalOpenAt: string | null;
   goalAt: string | null;
   goalBy: string | null;
   players: Record<string, PlayerStats>;
@@ -113,7 +121,7 @@ export function replayBoard(
   rules: StrategyConfig,
   win: StageWindow,
   earns: EarnEvent[],
-  actions: BreakEvent[],
+  actions: StrategyAction[],
   seed: string,
   roster: Player[] = [],
 ): BoardState {
@@ -121,7 +129,7 @@ export function replayBoard(
   const b: BoardState = {
     owner, stage, opened: {}, points: 0, earned: 0, dropped: 0, spent: 0,
     cap: rules.spendCap, capLeft: rules.spendCap, spendable: 0, broken: 0, breakable: breakableTotal(stage),
-    goalAt: null, goalBy: null, players: {}, timeline: [], invalid: [],
+    goalOpen: false, goalOpenAt: null, goalAt: null, goalBy: null, players: {}, timeline: [], invalid: [],
   };
   for (const p of roster) if (p.team === team) playerOf(b.players, p.id);
   const sync = () => {
@@ -129,14 +137,14 @@ export function replayBoard(
     b.spendable = Math.max(0, Math.min(b.points, b.capLeft));
   };
 
-  type Ev = { at: string; order: number; earn?: EarnEvent; act?: BreakEvent };
+  type Ev = { at: string; order: number; earn?: EarnEvent; act?: StrategyAction };
   const events: Ev[] = [
     ...earns.filter((e) => e.created_at >= win.started_at && e.created_at < win.ends_at).map((e) => ({ at: e.created_at, order: 0, earn: e })),
     ...actions.map((a) => ({ at: a.created_at, order: 1, act: a })),
   ];
   events.sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : x.order - y.order));
 
-  const open = (a: BreakEvent, k: CellKey, cost: number): Tile => {
+  const open = (a: StrategyAction, k: CellKey, cost: number): Tile => {
     b.opened[k] = { team, player_id: a.player_id, at: a.created_at };
     b.points -= cost;
     b.spent += cost;
@@ -146,7 +154,7 @@ export function replayBoard(
     ps.broken += 1;
     return tileAt(stage, k)!;
   };
-  const pick = (a: BreakEvent, k: CellKey, kind: Tile["kind"]) => {
+  const pick = (a: StrategyAction, k: CellKey, kind: Tile["kind"]) => {
     const drop = dropFor(rules, seed, k, kind);
     if (drop <= 0) return;
     // 拾ったポイントは保有に入るだけ。使用枠（累計で使える量）は増えない
@@ -172,6 +180,14 @@ export function replayBoard(
     const a = ev.act!;
     if (a.created_at >= win.ends_at) { b.invalid.push({ id: a.id, reason: "stage_over" }); continue; }
     const ended = !!b.goalAt && !rules.breakAfterGoal;
+    if (a.kind === "goal") {
+      if (b.goalAt) { b.invalid.push({ id: a.id, reason: "game_over" }); continue; }
+      if (!b.goalOpen) { b.invalid.push({ id: a.id, reason: "goal_closed" }); continue; }
+      b.goalAt = a.created_at;
+      b.goalBy = a.player_id;
+      b.timeline.push({ type: "goal", team, at: a.created_at, player_id: a.player_id });
+      continue;
+    }
     if (a.kind === "bomb") {
       const c = checkStrategyBomb(b, rules, ended, a.cell_key);
       if (!c.ok) { b.invalid.push({ id: a.id, reason: c.reason! }); continue; }
@@ -189,10 +205,15 @@ export function replayBoard(
       b.timeline.push({ type: "break", id: a.id, player_id: a.player_id, team, at: a.created_at, delta: -c.cost, cell: a.cell_key, tile: tile.kind });
       pick(a, a.cell_key, tile.kind);
     }
-    if (!b.goalAt && hasReachedGoal(stage, reachableRegion(stage, rules, b.opened, team))) {
-      b.goalAt = a.created_at;
-      b.goalBy = a.player_id;
-      b.timeline.push({ type: "goal", team, at: a.created_at, player_id: a.player_id });
+    if (!b.goalOpen && hasReachedGoal(stage, reachableRegion(stage, rules, b.opened, team))) {
+      b.goalOpen = true;
+      b.goalOpenAt = a.created_at;
+      // 選ぶ方式でなければ（以前のステージ）、道が開いた時点でゴール
+      if (!rules.goalChoice && !b.goalAt) {
+        b.goalAt = a.created_at;
+        b.goalBy = a.player_id;
+        b.timeline.push({ type: "goal", team, at: a.created_at, player_id: a.player_id });
+      }
     }
   }
   sync();

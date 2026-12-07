@@ -41,6 +41,8 @@ export type StrategySession = {
   current: StrategyRunView;
   past: StrategyRunView[];
   lifetime: Record<string, PlayerStats>;
+  /** 個人の通算のうち、デモの飛行（実際の飛行記録と区別するため） */
+  lifetimeDemo: Record<string, { flights: number; minutes: number }>;
   roster: Player[];
   now: string;
   /** デモで進めた時間の合計（時間） */
@@ -87,7 +89,11 @@ function buildRun(data: StrategyData, i: number, now: string): StrategyRunView {
 export function buildStrategySession(data: StrategyData, now: string): StrategySession {
   const runs = data.runs.map((_, i) => buildRun(data, i, now));
   const lifetime: Record<string, PlayerStats> = {};
-  for (const p of data.roster) lifetime[p.id] = emptyStats();
+  const lifetimeDemo: Record<string, { flights: number; minutes: number }> = {};
+  for (const p of data.roster) {
+    lifetime[p.id] = emptyStats();
+    lifetimeDemo[p.id] = { flights: 0, minutes: 0 };
+  }
   // 飛行の記録は、ステージの期間に関係なく全部数える（上限に達した後・ゴール後の飛行も残る）
   const cfg = data.runs[data.runs.length - 1].rules;
   for (const e of toEarnEvents(data.logs, data.roster, cfg)) {
@@ -96,6 +102,10 @@ export function buildStrategySession(data: StrategyData, now: string): StrategyS
     s.flights += 1;
     s.flightMinutes += e.minutes;
     s.earned += e.earned;
+    if (e.demo) {
+      lifetimeDemo[e.player_id].flights += 1;
+      lifetimeDemo[e.player_id].minutes += e.minutes;
+    }
   }
   for (const r of runs) {
     for (const t of TEAM_IDS) {
@@ -111,6 +121,7 @@ export function buildStrategySession(data: StrategyData, now: string): StrategyS
     current: runs[runs.length - 1],
     past: runs.slice(0, -1).reverse(),
     lifetime,
+    lifetimeDemo,
     roster: data.roster,
     now,
     skippedHours: data.clock_skips.reduce((s, k) => s + k.hours, 0),

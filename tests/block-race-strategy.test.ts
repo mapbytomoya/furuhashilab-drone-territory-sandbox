@@ -4,11 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TeamId } from "../src/block-race/config";
 import type { BreakEvent, EarnEvent } from "../src/block-race/engine";
 import { STORAGE_KEY } from "../src/block-race/store";
-import { cheapestGoalPlan, scorePlan, simulate } from "../src/block-race/strategy/balance";
+import { cheapestGoalPlan, scorePlan, simulate, simulateOpenFirst } from "../src/block-race/strategy/balance";
 import { STRATEGY_CONFIG } from "../src/block-race/strategy/config";
 import type { StrategyConfig } from "../src/block-race/strategy/config";
 import { outcomeOf, replayBoard, scoreBoard, speedAt } from "../src/block-race/strategy/engine";
-import type { BoardScore, StageWindow } from "../src/block-race/strategy/engine";
+import type { BoardScore, StageWindow, StrategyAction } from "../src/block-race/strategy/engine";
 import { buildStrategySession } from "../src/block-race/strategy/session";
 import { boardStage, breakableTotal, getStrategyStage } from "../src/block-race/strategy/stage";
 import type { BoardOwner } from "../src/block-race/strategy/stage";
@@ -31,7 +31,7 @@ function earn(points: number, team: TeamId = "A", min = 1): EarnEvent {
 function bombs(cells: string[], team: TeamId = "A", from = 10, step = 1): BreakEvent[] {
   return cells.map((c, i) => ({ id: `b${i}`, player_id: team === "A" ? "a1" : "b1", team_id: team, cell_key: c, created_at: at(from + i * step), kind: "bomb" }));
 }
-function play(rules: StrategyConfig, earns: EarnEvent[], acts: BreakEvent[], team: TeamId = "A", seed = "s") {
+function play(rules: StrategyConfig, earns: EarnEvent[], acts: StrategyAction[], team: TeamId = "A", seed = "s") {
   return replayBoard(boardStage(DEF, owner(team)), owner(team), rules, WIN, earns, acts, seed);
 }
 const PLAN = cheapestGoalPlan(R, DEF)!;
@@ -139,11 +139,33 @@ describe("破壊数・ゴール・得点", () => {
     expect(new Set(tl).size).toBe(tl.length);
   });
 
-  it("ゴールした時刻を記録し、その後の操作は無効（盤面が確定）", () => {
+  it("道が開いても自動ではゴールしない。ゴールの操作で確定し、その後の操作は無効", () => {
     const acts = bombs(PLAN, "A", 10, 60);
-    const s = play(R, [earn(R.spendCap)], [...acts, ...bombs(["2,0"], "A", 10000)]);
-    expect(s.goalAt).toBe(acts[acts.length - 1].created_at);
+    const open = play(R, [earn(R.spendCap)], acts);
+    expect(open.goalOpen).toBe(true);
+    expect(open.goalOpenAt).toBe(acts[acts.length - 1].created_at);
+    expect(open.goalAt).toBeNull(); // まだ攻略中（さらに壊すか選べる）
+    const goal: StrategyAction = { id: "g", player_id: "a1", team_id: "A", cell_key: "6,6", created_at: at(5000), kind: "goal" };
+    const s = play(R, [earn(R.spendCap)], [...acts, goal, ...bombs(["2,0"], "A", 10000)]);
+    expect(s.goalAt).toBe(at(5000));
+    expect(s.goalBy).toBe("a1");
     expect(s.invalid[s.invalid.length - 1]?.reason).toBe("game_over");
+  });
+
+  it("道が開く前のゴールは無効。ゴール前なら道が開いた後も壊せる", () => {
+    const early: StrategyAction = { id: "g0", player_id: "a1", team_id: "A", cell_key: "6,6", created_at: at(5), kind: "goal" };
+    const acts = bombs(PLAN, "A", 10, 60);
+    const s = play(R, [earn(R.spendCap)], [early, ...acts, ...bombs(["0,8"], "A", 9000)]);
+    expect(s.invalid[0]).toEqual({ id: "g0", reason: "goal_closed" });
+    expect(s.goalAt).toBeNull();
+    expect(s.invalid.some((x) => x.id === "b0" && x.reason === "game_over")).toBe(false);
+  });
+
+  it("この設定より前に始めたステージ（goalChoice なし）は、道が開いた時点でゴール", () => {
+    const old = { ...R, goalChoice: undefined };
+    const acts = bombs(PLAN, "A", 10, 60);
+    const s = play(old, [earn(R.spendCap)], acts);
+    expect(s.goalAt).toBe(acts[acts.length - 1].created_at);
   });
 
   it("Speed Score：開始直後ほど高く、期間の半分で半分、期間後・未到達は0", () => {
@@ -286,6 +308,21 @@ describe("バランス（シミュレーション）", () => {
   });
 });
 
+describe("バランス：ゴールを選べるルール", () => {
+  it("先に道を開けてから壊す攻略は、寄り道型と同じくらい。ゴール無視は1日15pt以上なら最善にならない", () => {
+    const open = simulateOpenFirst(STRATEGY_CONFIG, DEF);
+    const pioneer = simulate(STRATEGY_CONFIG, DEF, 99);
+    expect(open.goal).toBe(true);
+    expect(open.spent).toBeLessThanOrEqual(STRATEGY_CONFIG.spendCap);
+    expect(Math.abs(open.broken - pioneer.broken)).toBeLessThanOrEqual(2);
+    const ignore = simulate(STRATEGY_CONFIG, DEF, 0, false);
+    for (const rate of [15, 30, 60]) {
+      const best = Math.max(...[simulate(STRATEGY_CONFIG, DEF, 0), pioneer, open].map((p) => scorePlan(STRATEGY_CONFIG, p, rate, 113).total));
+      expect(best).toBeGreaterThan(scorePlan(STRATEGY_CONFIG, ignore, rate, 113).total);
+    }
+  });
+});
+
 describe("画面（#/block-race-strategy）", () => {
   const ctx = { navigate: () => {}, back: () => {} };
   afterEach(() => {
@@ -293,40 +330,101 @@ describe("画面（#/block-race-strategy）", () => {
     vi.useRealTimers();
   });
 
-  it("両チームの盤面を出し、相手の盤面は見るだけ", () => {
+  it("両チームの専用の盤面を並べる（同じ配置・同じスタート）。操作しないチームは見るだけ", () => {
     vi.useFakeTimers();
     screen.mount(document.body, ctx);
-    expect(document.querySelectorAll(".br-board-wrap .br-cell").length).toBe(169);
-    expect(document.querySelectorAll(".brs-rival-wrap .br-cell").length).toBe(169);
-    expect(document.querySelectorAll(".brs-rival-wrap [data-key]").length).toBe(0);
-    expect(document.querySelector(".brs-stagebar")!.textContent).toContain("残り");
-    (document.querySelector(".brs-rival-toggle") as HTMLElement).click();
-    expect(document.querySelector(".brs-boards")!.classList.contains("is-rival-open")).toBe(true);
+    const kinds = (t: string) => [...document.querySelectorAll(`.brs-col-${t} .br-cell`)].map((c) => c.className.replace(/k-(base|safe) /, "").replace(/open-\w/, ""));
+    expect(kinds("A")).toHaveLength(169);
+    expect(kinds("B")).toHaveLength(169);
+    expect(document.querySelectorAll(".brs-col-B [data-key]").length).toBe(0);
+    expect(document.querySelector(".brs-col-A .br-drone")!.getAttribute("style")).toContain("left:0%;top:0%");
+    expect(document.querySelector(".brs-col-B .br-drone")!.getAttribute("style")).toContain("left:0%;top:0%");
+    expect(document.querySelector(".brs-top")!.textContent).toContain("残り");
+    expect(document.querySelector(".brs-top")!.textContent).toContain(`各 ${STRATEGY_CONFIG.spendCap}pt`);
+    // スマホ用のタブで表示する盤面を切り替える（両チームの合計点はタブに常に出る）
+    expect(document.querySelectorAll(".brs-tab").length).toBe(2);
+    (document.querySelector('.brs-tab[data-view="B"]') as HTMLElement).click();
+    expect((document.querySelector(".brs-arena") as HTMLElement).dataset.view).toBe("B");
+    // 「この盤面を操作する」で Team B を操作できる
+    (document.querySelector('[data-take="B"]') as HTMLElement).click();
+    expect(document.querySelectorAll(".brs-col-B [data-key]").length).toBe(169);
+    expect(document.querySelectorAll(".brs-col-A [data-key]").length).toBe(0);
   });
 
-  it("飛行 → 爆弾 → 使用枠と破壊数が増える。相手の盤面は変わらない", () => {
+  it("飛行 → 爆弾 → 予算と破壊数が増える。相手の盤面は変わらない", () => {
     vi.useFakeTimers();
     screen.mount(document.body, ctx);
     (document.querySelector('[data-min="15"]') as HTMLElement).click();
-    (document.querySelector('.br-board-wrap .br-cell[data-key="0,2"]') as HTMLElement).click();
+    expect(document.querySelector(".brs-col-A .brs-legend")!.textContent).toContain("今使える15pt");
+    (document.querySelector('.brs-col-A .br-cell[data-key="0,2"]') as HTMLElement).click();
     vi.advanceTimersByTime(2000);
-    (document.querySelector(".br-bomb-btn:not([disabled])") as HTMLElement).click();
+    (document.querySelector(".brs-col-A .br-bomb-btn:not([disabled])") as HTMLElement).click();
     vi.advanceTimersByTime(2000);
     const data = JSON.parse(localStorage.getItem(STRATEGY_STORAGE_KEY)!);
     expect(data.actions).toHaveLength(1);
     expect(data.actions[0].board_id).toBe("team:A");
-    expect(document.querySelector(".br-team-A .brs-cap")!.textContent).toMatch(/使用 [1-9]/);
-    expect(document.querySelector(".br-team-B .brs-cap")!.textContent).toContain("使用 0");
+    expect(document.querySelector(".brs-col-A .brs-budget-head")!.textContent).toMatch(/使用済み [1-9]\d* \/ 120pt/);
+    expect(document.querySelector(".brs-col-B .brs-budget-head")!.textContent).toContain("使用済み 0 / 120pt");
+    expect(document.querySelector(".brs-col-A .brs-sc.is-total")!.textContent).not.toMatch(/TOTAL0/);
+    expect(document.querySelectorAll(".brs-col-A .k-open").length).toBeGreaterThan(0);
+    expect(document.querySelectorAll(".brs-col-B .k-open").length).toBe(0);
   });
 
-  it("時間を進めて期間が終わると結果が出る（デモの印つき）", () => {
+  it("ゴールの道が開いたら、今ゴールするか・さらに壊すかを選べる。ゴールで Speed が確定し、相手は続けられる", () => {
+    vi.useFakeTimers();
+    const st = new StrategyStore(localStorage, STRATEGY_CONFIG);
+    for (let i = 0; i < 4; i++) st.addDemoFlight("a1", 30);
+    for (const k of PLAN) st.addBomb("a1", owner("A"), k);
+    screen.mount(document.body, ctx);
+    const goalBox = () => document.querySelector(".brs-col-A .brs-goal") as HTMLElement;
+    expect(goalBox().classList.contains("is-ready")).toBe(true);
+    expect(goalBox().textContent).toContain("今ゴールすると");
+    expect(document.querySelector(".brs-col-A .br-cell.is-goal-ready")).not.toBeNull();
+    expect(document.querySelector(".brs-col-A .brs-sc.is-est")!.textContent).toContain("見込み");
+    // まだ壊す → 案内は小さくなるが、ゴールはいつでもできる
+    (document.querySelector(".brs-goal-later") as HTMLElement).click();
+    expect(goalBox().classList.contains("is-compact")).toBe(true);
+    (document.querySelector('[data-goal="A"]') as HTMLElement).click();
+    expect(document.querySelector(".br-win")!.textContent).toContain("ゴールしますか");
+    (document.querySelector('[data-goal-ok="A"]') as HTMLElement).click();
+    vi.advanceTimersByTime(3000);
+    const data = JSON.parse(localStorage.getItem(STRATEGY_STORAGE_KEY)!);
+    expect(data.actions.filter((a: { kind: string }) => a.kind === "goal")).toHaveLength(1);
+    expect(goalBox().classList.contains("is-done")).toBe(true);
+    expect(document.querySelector(".brs-col-A .brs-scores")!.textContent).toContain("確定");
+    expect(document.querySelector(".br-win")!.textContent).toContain("Team B は攻略を続けられます");
+    // 相手チームは続けられる
+    (document.querySelector(".br-win-close") as HTMLElement).click();
+    (document.querySelector('[data-take="B"]') as HTMLElement).click();
+    (document.querySelector('[data-min="15"]') as HTMLElement).click();
+    (document.querySelector('.brs-col-B .br-cell[data-key="0,2"]') as HTMLElement).click();
+    vi.advanceTimersByTime(2000);
+    expect(document.querySelector(".brs-col-B .br-bomb-btn:not([disabled])")).not.toBeNull();
+  });
+
+  it("ステージ終了まで進めると結果が出て、両チームの成績と勝敗の分かれ目を比べられる（デモの印つき）", () => {
     vi.useFakeTimers();
     screen.mount(document.body, ctx);
-    for (let i = 0; i < 7; i++) (document.querySelector('[data-skip="24"]') as HTMLElement).click();
+    (document.querySelector(".brs-end") as HTMLElement).click();
+    (document.querySelector('[data-ok="end"]') as HTMLElement).click();
     const win = document.querySelector(".br-win") as HTMLElement;
     expect(win.hidden).toBe(false);
     expect(win.textContent).toContain("DRAW");
+    for (const label of ["総合得点", "Speed Score", "ゴール到達", "Destruction Score", "累計破壊数", "累計使用ポイント", "1ptあたりの破壊数", "勝敗の分かれ目", "個人の貢献"]) {
+      expect(win.textContent).toContain(label);
+    }
     expect(document.querySelector(".brs-demo")).not.toBeNull();
+  });
+
+  it("時間を進めた後のデモ飛行も、1日の上限で削られずにポイントが入る", () => {
+    const st = new StrategyStore(localStorage, STRATEGY_CONFIG);
+    for (let i = 0; i < 5; i++) st.addDemoFlight("a1", 30);
+    st.skipTime(24 * 3);
+    for (let i = 0; i < 5; i++) st.addDemoFlight("a1", 30);
+    const d = st.load();
+    const v = buildStrategySession(d, st.peekNow(d));
+    expect(v.current.boards.A.state.earned).toBe(300);
+    expect(v.lifetimeDemo.a1).toEqual({ flights: 10, minutes: 300 });
   });
 
   it("メニューから開ける（従来版の入口も残る）", async () => {

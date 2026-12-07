@@ -1,10 +1,12 @@
 // Block Race 戦略版の画面（#/block-race-strategy）。個人提案の実験モード（比較用）。
 //
-// 従来版（#/block-race）と見た目・操作はほぼ同じ。違うのはゲームの仕組みだけ：
-//   - 各チームが同じ初期盤面を1枚ずつ持つ（PC では左右に並べ、スマホでは自分の盤面＋相手を見るボタン）
-//   - 1ステージで使えるポイントの累計に上限（使用枠）
-//   - Speed Score ＋ Destruction Score の合計で勝敗。ステージは決まった期間
-// ドット絵・爆発・ドローンの移動・CSS は従来版のものをそのまま使う（block-race.css・sprites.ts）。
+// 従来版（#/block-race：1枚の盤面を2チームで取り合う）とは画面の組み立てが違う：
+//   - Team A・Team B がそれぞれ同じ初期盤面を1枚ずつ持つ。PC では左右に並べ、スマホではタブで切り替える
+//   - 各チームの列に「ポイント予算（使用済み・今使える・残り枠・上限）」「Speed／Destruction／TOTAL」
+//     「ゴールの状況」をまとめる
+//   - ゴールへの道が開いても自動では終わらず、「今ゴールする」か「さらに壊す」かを選ぶ
+//   - ステージが終わったら、両チームの成績と「勝敗の分かれ目」を比べる結果画面を出す
+// ドット絵・爆発・ドローンの移動などの演出は従来版のもの（block-race.css・sprites.ts）をそのまま使う。
 // 画面は「出来事を保存 → 全部を再生して描き直す」だけ。ルールは src/block-race/strategy/ にある。
 import type { RouterContext } from "../router";
 import { TEAM_IDS } from "../../block-race/config";
@@ -22,7 +24,8 @@ import { STRATEGY_FAIL_TEXT, asRaceState, checkStrategyBomb, destructionTarget }
 import type { StrategyFailReason } from "../../block-race/strategy/engine";
 import type { BoardView, StrategyRunView, StrategySession } from "../../block-race/strategy/session";
 import { buildStrategySession } from "../../block-race/strategy/session";
-import { StrategyStore } from "../../block-race/strategy/store";
+import { getStrategyStage } from "../../block-race/strategy/stage";
+import { STRATEGY_STORAGE_KEY, StrategyStore } from "../../block-race/strategy/store";
 import { parseFlightLog } from "../../flightlog";
 import { fmtDateJa, fmtHM, fmtTimeJa } from "../format";
 import "../../block-race/block-race.css";
@@ -30,21 +33,23 @@ import "./block-race-strategy.css";
 import { introSeen, openIntro, resetIntroSeen, showLoading } from "./block-race-intro";
 import { STRATEGY_INTRO_SEEN_KEY, strategyIntroPages } from "./block-race-strategy-intro";
 import { recordIssue, startCapture, stopCapture } from "../../block-race/diagnostics";
-import { STRATEGY_STORAGE_KEY } from "../../block-race/strategy/store";
 import type { GameSnapshot } from "./block-race-check";
 import { openCheckPanel } from "./block-race-check";
 
-type RecordsTab = "team" | "people" | "log" | "past";
+type RecordsTab = "result" | "people" | "log";
 
 type UiState = {
+  /** 操作しているチーム（＝操作する人のチーム） */
   team: TeamId;
   player: Record<TeamId, string>;
+  /** スマホで表示している盤面（PC では両方出る） */
+  view: TeamId;
   selected: CellKey | null;
   showRoute: boolean;
-  /** スマホで相手の盤面も出すか（PC では常に左右に並ぶ） */
-  showRival: boolean;
+  /** 「まだ壊す」を選んだチーム（ゴールの案内を小さくする） */
+  goalDeferred: Record<TeamId, boolean>;
   tab: RecordsTab;
-  confirm: "new" | "wipe" | null;
+  confirm: "new" | "wipe" | "end" | null;
   /** 結果の画面をもう出したステージ（何度も出さないため） */
   resultShown: string | null;
 };
@@ -65,6 +70,7 @@ const LOADING_MS = 1400;
 const STEP_MS = 90;
 
 const TEAM_LABEL: Record<TeamId, string> = { A: "Team A", B: "Team B" };
+const other = (t: TeamId): TeamId => (t === "A" ? "B" : "A");
 
 function later(fn: () => void, ms: number): void {
   const id = window.setTimeout(() => {
@@ -98,7 +104,7 @@ function tileName(t: Tile): string {
     case "wall": return "石の壁（壊せない）";
     case "grass": return "草地（最初から通れる）";
     case "goal": return "ゴール";
-    case "base": return `${TEAM_LABEL[t.team!]} の基地（離着陸地点）`;
+    case "base": return `${TEAM_LABEL[t.team!]} の基地（スタート）`;
     case "safe": return `${TEAM_LABEL[t.team!]} の安全地帯`;
   }
 }
@@ -118,10 +124,14 @@ function fmtSpan(ms: number): string {
   return `${mm}分`;
 }
 
+const pct = (v: number, max: number) => Math.max(0, Math.min(100, (v / Math.max(1, max)) * 100));
+
 const cur = (): StrategyRunView => view.current;
 const rules = (): StrategyConfig => cur().rules;
 const board = (t: TeamId): BoardView => cur().boards[t];
 const ended = (t: TeamId): boolean => board(t).score.ended;
+/** ゴールへの道は開いたが、まだゴールしていない（＝ゴールするか選べる） */
+const goalReady = (t: TeamId): boolean => board(t).state.goalOpen && !board(t).state.goalAt && !ended(t);
 
 function spriteFor(b: BoardView, k: CellKey): string {
   const t = tileAt(b.stage, k)!;
@@ -141,13 +151,17 @@ function spriteFor(b: BoardView, k: CellKey): string {
 /** 爆弾でゴールまで行くのに最低いくら要るか（巻き添えも含めた目安）。使用枠では届かなければ null */
 function goalCost(t: TeamId): number | null {
   const b = board(t);
-  if (b.state.goalAt) return 0;
+  if (b.state.goalOpen) return 0;
   const k = `${cur().run.id}|${t}|${b.state.spent}|${Object.keys(b.state.opened).sort().join(";")}`;
   if (!goalCostCache.has(k)) {
     if (goalCostCache.size > 50) goalCostCache.clear();
     goalCostCache.set(k, bombGoalCost(b.stage, rules(), b.state.opened, b.state.spent));
   }
   return goalCostCache.get(k)!;
+}
+
+function multOf(t: TeamId): number {
+  return currentMultiplier(view.roster, t, rules());
 }
 
 // ---------------------------------------------------------------------------
@@ -159,9 +173,11 @@ function regionOf(team: TeamId): Set<CellKey> {
 }
 
 function droneAt(team: TeamId): CellKey {
-  const saved = cur().run.drones?.[board(team).id];
+  const b = board(team);
+  if (b.state.goalAt) return b.stage.goal;
+  const saved = cur().run.drones?.[b.id];
   if (saved && regionOf(team).has(saved)) return saved;
-  return board(team).stage.bases[team];
+  return b.stage.bases[team];
 }
 
 function walkPath(team: TeamId, from: CellKey, to: CellKey): CellKey[] | null {
@@ -185,6 +201,7 @@ function walkPath(team: TeamId, from: CellKey, to: CellKey): CellKey[] | null {
   return path;
 }
 
+/** block の隣で、ドローンからいちばん近い自陣のマス */
 function standingSpotFor(team: TeamId, block: CellKey): CellKey | null {
   const region = regionOf(team);
   const from = droneAt(team);
@@ -198,110 +215,134 @@ function standingSpotFor(team: TeamId, block: CellKey): CellKey | null {
 }
 
 // ---------------------------------------------------------------------------
-// 描画
+// 描画：上部（ステージ・残り時間・共通ルール）
 
-function renderStageBar(): string {
+function renderTop(): string {
   const c = cur();
+  const r = rules();
+  const start = Date.parse(c.window.started_at);
+  const end = Date.parse(c.window.ends_at);
   const now = Date.parse(c.at);
-  const left = Date.parse(c.window.ends_at) - now;
+  const passed = pct(now - start, end - start);
+  const def = getStrategyStage(c.run.stage_id);
   const demo = c.run.demo_time ? `<span class="brs-demo">デモ（時間操作あり）</span>` : "";
-  const status = c.outcome.final
-    ? `<b>結果確定</b>：${c.outcome.winner ? `${TEAM_LABEL[c.outcome.winner]} の勝ち` : "引き分け"}（A ${c.outcome.totals.A} − B ${c.outcome.totals.B}）`
-    : `残り <b class="num">${fmtSpan(left)}</b>（${fmtDateJa(c.window.ends_at)} ${fmtTimeJa(c.window.ends_at)} まで）`;
-  return `<div class="brs-stagebar${c.outcome.final ? " is-final" : ""}">${status}${demo}</div>`;
+  const time = c.outcome.final
+    ? `<span class="brs-top-final">結果確定：<b>${c.outcome.winner ? `${TEAM_LABEL[c.outcome.winner]} の勝ち` : "引き分け"}</b>（${c.outcome.totals.A} − ${c.outcome.totals.B}）</span>
+       <button class="br-btn brs-show-result">結果を見る</button>`
+    : `<span class="brs-top-time">残り <b class="num">${fmtSpan(end - now)}</b><small>${fmtDateJa(c.window.ends_at)} ${fmtTimeJa(c.window.ends_at)} まで</small></span>`;
+  return `
+    <div class="brs-top-row">
+      <span class="brs-top-stage">STAGE ${c.index}<small>${esc(def.name)}</small></span>
+      ${time}${demo}
+    </div>
+    <div class="brs-timebar" role="progressbar" aria-label="ステージの経過" aria-valuenow="${Math.round(passed)}" aria-valuemin="0" aria-valuemax="100"><span style="width:${passed}%"></span></div>
+    <div class="brs-top-rules">
+      <span>盤面：<b>チームごとに独立</b>（配置は同じ）</span>
+      <span>使用ポイント上限：<b class="num">各 ${r.spendCap}pt</b></span>
+      <span class="brs-rule-extra">得点：Speed ${r.score.speedMax} ＋ Destruction ${r.score.destructionMax} ＝ <b class="num">${r.score.speedMax + r.score.destructionMax}</b>点満点</span>
+      <span class="brs-rule-extra">期間：<b class="num">${Math.round(r.stageHours / 24)}</b>日</span>
+    </div>`;
 }
 
-function renderScore(): string {
-  const r = rules();
+/** スマホ用：両チームの合計点と予算をいつでも見られるタブ（押すとその盤面を表示） */
+function renderTabs(): string {
   return TEAM_IDS.map((t) => {
     const b = board(t);
     const s = b.state;
-    const sc = b.score;
-    const mult = currentMultiplier(view.roster, t, r);
-    const members = view.roster.filter((p) => p.team === t).length;
-    const usedPct = Math.round((s.spent / Math.max(1, s.cap)) * 100);
-    let goalLine: string;
-    if (s.goalAt) {
-      goalLine = `<b>ゴール済み</b>（開始から ${fmtSpan(Date.parse(s.goalAt) - Date.parse(cur().window.started_at))}）`;
-    } else if (sc.ended) {
-      goalLine = `期間内にゴールできませんでした`;
-    } else {
-      const need = goalCost(t);
-      if (need === null) {
-        goalLine = `<span class="brs-warn">残り枠 ${s.capLeft}pt ではゴールに届きません</span>`;
-      } else {
-        const more = Math.max(0, need - s.points);
-        goalLine = `ゴールまで 目安 <b class="num">${need}</b>pt` +
-          (more > 0 ? `<br><span class="br-sub">あと ${more}pt ≈ 約${minutesForPoints(more, mult)}分の飛行</span>`
-                    : `<br><span class="br-sub">保有ポイントで届きます</span>`);
-      }
-    }
-    const speed = sc.speed !== null
-      ? `Speed <b class="num">${sc.speed}</b><small>確定</small>`
-      : `Speed <b class="num">${sc.speedIfNow}</b><small>見込み</small>`;
-    const total = sc.speed !== null
-      ? `合計 <b class="num">${sc.total}</b>`
-      : `合計 <b class="num">${sc.total}</b><small>（今ゴールなら ${sc.totalIfNow}）</small>`;
+    const status = s.goalAt ? "GOAL" : ended(t) ? "終了" : s.goalOpen ? "ゴール可" : "攻略中";
     return `
-      <div class="br-team br-team-${t}${ui.team === t ? " is-active" : ""}${s.goalAt ? " is-winner" : ""}">
-        <div class="br-team-head">
-          <span class="br-team-name">${TEAM_LABEL[t]}</span>
-          <span class="br-team-meta">${members}人${mult !== 1 ? ` ・倍率×${mult.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")}` : ""}</span>
-        </div>
-        <div class="br-team-points"><span class="num">${s.points}</span><small>pt 保有</small></div>
-        <div class="brs-cap">使用 <b class="num">${s.spent}</b> / ${s.cap}pt ・残り枠 <b class="num">${s.capLeft}</b></div>
-        <div class="br-progress" role="progressbar" aria-valuenow="${usedPct}" aria-valuemin="0" aria-valuemax="100" aria-label="${TEAM_LABEL[t]} の使用枠">
-          <span style="width:${usedPct}%"></span>
-        </div>
-        <div class="br-team-goal">${goalLine}</div>
-        <div class="brs-scores">${speed}<span>Destruction <b class="num">${sc.destruction}</b></span><span class="brs-total">${total}</span></div>
-        <div class="br-team-foot">破壊 <b class="num">${s.broken}</b>個 ・獲得 <b class="num">${s.earned}</b>pt${s.dropped ? ` ・拾った <b class="num">${s.dropped}</b>pt` : ""}</div>
-      </div>`;
+      <button class="brs-tab br-team-${t}${ui.view === t ? " is-on" : ""}" data-view="${t}" aria-pressed="${ui.view === t}">
+        <span class="brs-tab-name">${TEAM_LABEL[t]}${ui.team === t ? `<i>操作中</i>` : ""}</span>
+        <span class="brs-tab-total"><b class="num">${b.score.total}</b><small>点</small></span>
+        <span class="brs-tab-sub">使用 ${s.spent}/${s.cap}pt ・${status}</span>
+        <span class="brs-mini"><span style="width:${pct(s.spent, s.cap)}%"></span></span>
+      </button>`;
   }).join("");
 }
 
-function renderControl(): string {
-  const r = rules();
-  const teamTabs = TEAM_IDS.map((t) => `
-    <button class="br-seg br-seg-${t}${ui.team === t ? " is-on" : ""}" data-team="${t}" aria-pressed="${ui.team === t}">
-      ${TEAM_LABEL[t]}<small>${TEAM_LABEL[t]} の盤面</small>
-    </button>`).join("");
-  const players = view.roster.filter((p) => p.team === ui.team).map((p) => `
-    <button class="br-chip${ui.player[ui.team] === p.id ? " is-on" : ""}" data-player="${p.id}" aria-pressed="${ui.player[ui.team] === p.id}">${esc(p.name)}</button>`).join("");
-  const flights = r.allowDemoFlights
-    ? r.demoFlightMinutes.map((m) => `<button class="br-btn br-fly" data-min="${m}">＋${m}分<small>デモ</small></button>`).join("")
-    : "";
+// ---------------------------------------------------------------------------
+// 描画：チームの列（情報・予算・得点・ゴール・盤面）
 
-  const b = board(ui.team);
-  let hint = "";
-  if (b.state.goalAt) {
-    hint = `${TEAM_LABEL[ui.team]} はゴール済み。この盤面はもう壊せません（飛行の記録は続けられます）。`;
-  } else if (b.score.ended) {
-    hint = `ステージの期間が終わりました。「新しいステージを始める」で次へ。`;
-  } else if (b.state.capLeft <= 0) {
-    hint = `このステージの使用上限（${b.state.cap}pt）に達しました。飛行の記録は続けられます。`;
-  } else {
-    const bc = breakableCells(b.stage, r, asRaceState(b.state, false), ui.team);
-    if (bc.some((x) => x.affordable)) {
-      hint = `点線で光るブロックをタップ → ドローンが隣へ移動 → <b>爆弾</b>で壊す（今使える ${b.state.spendable}pt）。`;
-    } else if (bc.length > 0) {
-      const cheapest = Math.min(...bc.map((x) => checkBreak(b.stage, r, { ...asRaceState(b.state, false), winner: null }, ui.team, x.key).cost));
-      const short = cheapest - b.state.points;
-      hint = cheapest > b.state.capLeft
-        ? `残り枠 ${b.state.capLeft}pt では次のブロック（${cheapest}pt）を壊せません。`
-        : `次のブロックまで あと <b>${short}pt</b>（約${minutesForPoints(short, currentMultiplier(view.roster, ui.team, r))}分の飛行）。`;
-    }
-  }
-
+function renderBudget(t: TeamId): string {
+  const s = board(t).state;
+  const used = pct(s.spent, s.cap);
+  const now = pct(s.spendable, s.cap);
+  const wait = pct(s.capLeft - s.spendable, s.cap);
+  const over = Math.max(0, s.points - s.capLeft);
   return `
-    <div class="br-seg-row" role="group" aria-label="操作するチーム">${teamTabs}</div>
-    <div class="br-row"><span class="br-label">操作する人</span><div class="br-chips">${players}</div></div>
-    <div class="br-row"><span class="br-label">飛行を記録</span>
-      <div class="br-chips">${flights}
-        <label class="br-btn br-file">ログファイル<small>複数可</small><input type="file" class="br-file-input" multiple hidden></label>
+    <div class="brs-budget">
+      <div class="brs-budget-head"><span>ポイント予算</span><span>使用済み <b class="num">${s.spent}</b> / ${s.cap}pt</span></div>
+      <div class="brs-meter" role="img" aria-label="${TEAM_LABEL[t]}：使用済み ${s.spent}pt、今使える ${s.spendable}pt、残り使用可能枠 ${s.capLeft}pt、上限 ${s.cap}pt">
+        <span class="is-used" style="width:${used}%"></span><span class="is-now" style="width:${now}%"></span><span class="is-wait" style="width:${wait}%"></span>
       </div>
-    </div>
-    <p class="br-hint">${hint}</p>`;
+      <dl class="brs-legend">
+        <div><dt><i class="is-used"></i>使用済み</dt><dd class="num">${s.spent}pt</dd></div>
+        <div><dt><i class="is-now"></i>今使える</dt><dd class="num">${s.spendable}pt</dd></div>
+        <div><dt><i class="is-wait"></i>残り枠</dt><dd class="num">${s.capLeft}pt</dd></div>
+        <div><dt>保有</dt><dd class="num">${s.points}pt</dd></div>
+      </dl>
+      <p class="brs-budget-note">累計獲得 ${s.earned + s.dropped}pt（飛行 ${s.earned}・拾った ${s.dropped}）${over ? ` ・保有のうち <b>${over}pt</b> は上限のため使えません` : ""}${s.capLeft <= 0 ? ` ・<b>上限に達しました</b>` : ""}</p>
+    </div>`;
+}
+
+function renderScores(t: TeamId): string {
+  const b = board(t);
+  const sc = b.score;
+  const s = b.state;
+  const target = destructionTarget(rules(), s);
+  const speed = sc.speed !== null
+    ? `<div class="brs-sc"><span>Speed</span><b class="num">${sc.speed}</b><small class="is-fixed">確定</small></div>`
+    : `<div class="brs-sc is-est"><span>Speed</span><b class="num">${sc.speedIfNow}</b><small>見込み（未確定）</small></div>`;
+  return `
+    <div class="brs-scores">
+      ${speed}
+      <div class="brs-sc"><span>Destruction</span><b class="num">${sc.destruction}</b><small>${s.broken} / ${target}個</small></div>
+      <div class="brs-sc is-total"><span>TOTAL</span><b class="num">${sc.total}</b><small>${sc.speed !== null ? "確定" : `今ゴールなら ${sc.totalIfNow}`}</small></div>
+    </div>`;
+}
+
+function renderGoal(t: TeamId): string {
+  const b = board(t);
+  const s = b.state;
+  const sc = b.score;
+  const mine = ui.team === t;
+  if (s.goalAt) {
+    return `<div class="brs-goal is-done"><span class="brs-goal-flag" style="background-image:${SPRITES.goal}"></span>
+      <span><b>GOAL 済み</b>：開始から ${fmtSpan(Date.parse(s.goalAt) - Date.parse(cur().window.started_at))}（${esc(nameOf(s.goalBy ?? ""))}）。Speed ${sc.speed} で確定</span></div>`;
+  }
+  if (ended(t)) {
+    return `<div class="brs-goal is-miss"><span>期間内にゴールしませんでした（Speed 0）</span></div>`;
+  }
+  if (s.goalOpen) {
+    const body = `今ゴールすると <b class="num">${sc.totalIfNow}</b>点（Speed ${sc.speedIfNow} 確定 ＋ Destruction ${sc.destruction}）。まだ使える <b class="num">${s.spendable}</b>pt（残り枠 ${s.capLeft}pt）`;
+    if (!mine) {
+      return `<div class="brs-goal is-ready is-compact"><span class="brs-goal-flag" style="background-image:${SPRITES.goal}"></span><span><b>ゴール可能</b>：${body}</span></div>`;
+    }
+    if (ui.goalDeferred[t]) {
+      return `<div class="brs-goal is-ready is-compact"><span class="brs-goal-flag" style="background-image:${SPRITES.goal}"></span>
+        <span><b>ゴールへの道は開通済み</b>：今ゴールなら ${sc.totalIfNow}点</span>
+        <button class="br-btn brs-goal-btn" data-goal="${t}">ゴールする</button></div>`;
+    }
+    return `
+      <div class="brs-goal is-ready" role="status">
+        <span class="brs-goal-flag is-big" style="background-image:${SPRITES.goal}"></span>
+        <div class="brs-goal-body">
+          <b class="brs-goal-title">ゴールへの道が開通！ ゴールしますか？</b>
+          <p>${body}</p>
+          <p class="brs-goal-hint">ゴールすると Speed が確定し、この盤面ではもう壊せません。待つほど Speed の見込みは下がります。</p>
+          <div class="brs-goal-actions">
+            <button class="br-btn br-ok brs-goal-btn" data-goal="${t}">今ゴールする</button>
+            <button class="br-btn brs-goal-later" data-defer="${t}">まだ壊す</button>
+          </div>
+        </div>
+      </div>`;
+  }
+  const need = goalCost(t);
+  if (need === null) {
+    return `<div class="brs-goal is-warn"><span>残り枠 ${s.capLeft}pt ではゴールに届きません（Destruction で稼ぐ作戦に）</span></div>`;
+  }
+  const more = Math.max(0, need - s.points);
+  return `<div class="brs-goal"><span>ゴールまで 目安 <b class="num">${need}</b>pt${more > 0 ? ` ・あと ${more}pt ≈ 約${minutesForPoints(more, multOf(t))}分の飛行` : " ・保有ポイントで届きます"}</span></div>`;
 }
 
 function placeStyle(b: BoardView, k: CellKey): string {
@@ -309,19 +350,20 @@ function placeStyle(b: BoardView, k: CellKey): string {
   return `left:${(c / b.stage.cols) * 100}%;top:${(r / b.stage.rows) * 100}%;width:${100 / b.stage.cols}%;height:${100 / b.stage.rows}%`;
 }
 
-/** 操作する盤面（従来版と同じ見た目・操作） */
-function renderMainBoard(): string {
-  const t = ui.team;
+/** 盤面。操作中のチームはタップで操作できる。もう一方は見るだけ */
+function renderBoard(t: TeamId): string {
   const b = board(t);
   const r = rules();
+  const mine = ui.team === t;
   const isEnded = ended(t);
   const st = asRaceState(b.state, isEnded);
-  const bc = new Map(isEnded ? [] : breakableCells(b.stage, r, st, t).map((x) => [x.key, x.affordable]));
-  const route = ui.showRoute && !isEnded ? new Set(b.route.blocks) : new Set<string>();
-  const myDrone = droneAt(t);
-  const bomb = isEnded ? null : checkStrategyBomb(b.state, r, false, myDrone);
+  const bc = new Map(!mine || isEnded ? [] : breakableCells(b.stage, r, st, t).map((x) => [x.key, x.affordable]));
+  const route = mine && ui.showRoute && !isEnded && !b.state.goalOpen ? new Set(b.route.blocks) : new Set<string>();
+  const drone = droneAt(t);
+  const bomb = mine && !isEnded ? checkStrategyBomb(b.state, r, false, drone) : null;
   const willBreak = new Set(bomb?.targets.map((h) => h.key) ?? []);
   const willHit = new Set(bomb?.hits.map((h) => h.key) ?? []);
+  const ready = goalReady(t);
 
   let cells = "";
   for (let row = 0; row < b.stage.rows; row++) {
@@ -331,52 +373,42 @@ function renderMainBoard(): string {
       const o = b.state.opened[k];
       const cls = ["br-cell", `k-${o ? "open" : tile.kind}`];
       if (o) cls.push(`open-${o.team}`);
+      const style = `background-image:${spriteFor(b, k)}`;
+      if (!mine) {
+        cells += `<span class="${cls.join(" ")}" style="${style}"></span>`;
+        continue;
+      }
       const can = bc.get(k);
       if (can === true) cls.push("is-breakable");
       if (can === false) cls.push("is-locked");
       if (willBreak.has(k)) cls.push("is-blast");
       else if (willHit.has(k)) cls.push("is-blast-short");
       if (route.has(k)) cls.push("is-route");
+      if (ready && tile.kind === "goal") cls.push("is-goal-ready");
       if (ui.selected === k) cls.push("is-selected");
       const cost = can !== undefined || willHit.has(k) ? `<span class="br-cost">${checkBreak(b.stage, r, { ...st, winner: null }, t, k).cost}</span>` : "";
       const label = o ? `${cellLabel(k)} ${TEAM_LABEL[o.team]} の開拓路` : `${cellLabel(k)} ${tileName(tile)}`;
-      cells += `<button class="${cls.join(" ")}" data-key="${k}" style="background-image:${spriteFor(b, k)}" aria-label="${label}">${cost}</button>`;
+      cells += `<button class="${cls.join(" ")}" data-key="${k}" style="${style}" aria-label="${label}">${cost}</button>`;
     }
   }
-  const drone = `<div class="br-drone br-drone-${t} is-mine" data-drone="${t}" style="${placeStyle(b, myDrone)};background-image:${SPRITES.drone[t]}" aria-hidden="true"></div>`;
+  const droneEl = `<div class="br-drone br-drone-${t}${mine ? " is-mine" : ""}" style="${placeStyle(b, drone)};background-image:${SPRITES.drone[t]}" aria-hidden="true"></div>`;
   const banner = b.state.goalAt
-    ? `<div class="br-board-banner br-team-${t}">${TEAM_LABEL[t]} ゴール！（ゴールを開いたのは ${esc(nameOf(b.state.goalBy ?? ""))}）攻略終了</div>`
-    : "";
+    ? `<div class="br-board-banner br-team-${t}">${TEAM_LABEL[t]} GOAL! 攻略終了</div>`
+    : isEnded ? `<div class="br-board-banner br-team-${t}">期間終了</div>` : "";
   return `
-    <div class="brs-board-title br-team-${t}">${TEAM_LABEL[t]} の盤面<small>操作中</small></div>
-    <div class="br-board" style="grid-template-columns:repeat(${b.stage.cols},1fr)">${cells}<div class="br-layer">${drone}</div></div>
-    ${banner}`;
+    <div class="brs-board-box">
+      <div class="br-board${mine ? "" : " is-view"}" style="grid-template-columns:repeat(${b.stage.cols},1fr)" aria-label="${TEAM_LABEL[t]} 専用の盤面${mine ? "" : "（見るだけ）"}">${cells}<div class="br-layer">${droneEl}</div></div>
+      ${banner}
+    </div>`;
 }
 
-/** 相手の盤面（見るだけ。タップしても何も起きない） */
-function renderRivalBoard(): string {
-  const t: TeamId = ui.team === "A" ? "B" : "A";
-  const b = board(t);
-  let cells = "";
-  for (let row = 0; row < b.stage.rows; row++) {
-    for (let col = 0; col < b.stage.cols; col++) {
-      const k = `${row},${col}`;
-      const o = b.state.opened[k];
-      const kind = o ? "open" : tileAt(b.stage, k)!.kind;
-      cells += `<span class="br-cell k-${kind}" style="background-image:${spriteFor(b, k)}"></span>`;
-    }
-  }
-  const drone = `<div class="br-drone br-drone-${t}" style="${placeStyle(b, droneAt(t))};background-image:${SPRITES.drone[t]}" aria-hidden="true"></div>`;
-  return `
-    <div class="brs-board-title br-team-${t}">${TEAM_LABEL[t]} の盤面<small>見るだけ ・破壊 ${b.state.broken}個 ・合計 ${b.score.total}点</small></div>
-    <div class="br-board brs-rival-board" style="grid-template-columns:repeat(${b.stage.cols},1fr)" aria-label="${TEAM_LABEL[t]} の盤面（見るだけ）">${cells}<div class="brs-layer">${drone}</div></div>
-    ${b.state.goalAt ? `<div class="br-board-banner br-team-${t}">${TEAM_LABEL[t]} ゴール済み</div>` : ""}`;
-}
-
-function renderPanel(): string {
-  const t = ui.team;
+/** 操作中のチームの盤面の下：爆弾ボタンと選んだマスの説明 */
+function renderActions(t: TeamId): string {
   const b = board(t);
   const r = rules();
+  if (ui.team !== t) {
+    return `<p class="brs-viewonly">この盤面は見るだけです。操作するには「この盤面を操作する」か、下で ${TEAM_LABEL[t]} の人を選んでください。</p>`;
+  }
   const at = droneAt(t);
   const bomb = checkStrategyBomb(b.state, r, ended(t), at);
   const who = esc(nameOf(ui.player[t]));
@@ -388,40 +420,106 @@ function renderPanel(): string {
     const short = bomb.hits.length - bomb.targets.length;
     bombHtml = `<button class="br-btn br-bomb-btn br-team-${t}">
         <span class="br-bomb-icon" style="background-image:${SPRITES.bomb[t]}"></span>
-        ${who} が爆弾を置く<small>${what} を壊す（−${bomb.cost}pt・残り枠 ${b.state.capLeft - bomb.cost}pt）${short ? ` ・${short}個は残る` : ""}</small>
+        ${who} が爆弾を置く<small>${what} を壊す（−${bomb.cost}pt → 使用 ${b.state.spent + bomb.cost}/${b.state.cap}pt）${short ? ` ・${short}個は残る` : ""}</small>
       </button>`;
   } else {
     const extra = bomb.reason === "insufficient_points"
-      ? `（あと ${bomb.shortfall}pt ≈ 約${minutesForPoints(bomb.shortfall, currentMultiplier(view.roster, t, r))}分の飛行）`
+      ? `（あと ${bomb.shortfall}pt ≈ 約${minutesForPoints(bomb.shortfall, multOf(t))}分の飛行）`
       : "";
     const msg = bomb.reason === "no_target"
-      ? "ドローンの上下左右に壊せるブロックがありません。光っているブロックをタップしてドローンを動かそう"
+      ? b.state.goalAt ? failText("game_over") : "ドローンの上下左右に壊せるブロックがありません。光っているブロックをタップしてドローンを動かそう"
       : bomb.reason === "game_over" && !b.state.goalAt
         ? failText("stage_over")
         : `${failText(bomb.reason!)}${extra}`;
     bombHtml = `<button class="br-btn br-bomb-btn" disabled>
         <span class="br-bomb-icon" style="background-image:${SPRITES.bomb[t]}"></span>爆弾を置けません<small>${msg}</small>
       </button>
-      <button class="brc-open-inline brc-open">爆弾が置けない？ 動作チェック</button>`;
+      ${ended(t) ? "" : `<button class="brc-open-inline brc-open">爆弾が置けない？ 動作チェック</button>`}`;
   }
 
-  let info = `<p class="br-panel-empty">自陣の道をタップするとドローンが移動。光っているブロックをタップすると、その隣まで自動で移動します。</p>`;
+  let info = "";
   if (ui.selected) {
     const k = ui.selected;
     const tile = tileAt(b.stage, k)!;
     const o = b.state.opened[k];
     if (o) {
-      info = `<div class="br-panel-title">${cellLabel(k)}：${TEAM_LABEL[o.team]} の開拓路</div>
-        <p class="br-panel-text">${esc(nameOf(o.player_id))} が ${fmtDateJa(o.at)} ${fmtTimeJa(o.at)} に開拓。</p>`;
+      info = `<p class="brs-cellinfo"><b>${cellLabel(k)}</b>：開拓路（${esc(nameOf(o.player_id))}・${fmtDateJa(o.at)} ${fmtTimeJa(o.at)}）</p>`;
     } else {
       const isBlock = tile.kind === "brick" || tile.kind === "hard";
       const check = checkBreak(b.stage, r, { ...asRaceState(b.state, false), winner: null }, t, k);
-      const note = !isBlock || check.ok || check.reason === "insufficient_points" ? ""
-        : `<p class="br-panel-ng">まだ壊せません：${BREAK_FAIL_TEXT[check.reason!]}</p>`;
-      info = `<div class="br-panel-title">${cellLabel(k)}：${tileName(tile)}${isBlock ? ` ・<span class="num">${check.cost}</span>pt` : ""}</div>${note}`;
+      const note = !isBlock || check.ok || check.reason === "insufficient_points" ? "" : ` ・まだ壊せません：${BREAK_FAIL_TEXT[check.reason!]}`;
+      info = `<p class="brs-cellinfo"><b>${cellLabel(k)}</b>：${tileName(tile)}${isBlock ? ` ・${check.cost}pt` : ""}${note}</p>`;
     }
   }
-  return bombHtml + info;
+  return `<div class="brs-actions">${bombHtml}${info}</div>`;
+}
+
+function renderColumn(t: TeamId): string {
+  const members = view.roster.filter((p) => p.team === t).length;
+  const mult = multOf(t);
+  const mine = ui.team === t;
+  const head = mine
+    ? `<span class="brs-op">操作中：<b>${esc(nameOf(ui.player[t]))}</b></span>`
+    : `<button class="br-btn brs-take" data-take="${t}">この盤面を操作する</button>`;
+  return `
+    <div class="brs-col-head">
+      <span class="br-team-name">${TEAM_LABEL[t]}<small>専用の盤面</small></span>
+      <span class="br-team-meta">${members}人${mult !== 1 ? ` ・倍率×${mult.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")}` : ""}</span>
+      ${head}
+    </div>
+    <div class="brs-stats">${renderBudget(t)}${renderScores(t)}</div>
+    ${renderGoal(t)}
+    ${renderBoard(t)}
+    ${renderActions(t)}`;
+}
+
+// ---------------------------------------------------------------------------
+// 描画：下部（操作する人・飛行の記録・記録・デモ用）
+
+function renderOperate(): string {
+  const r = rules();
+  const groups = TEAM_IDS.map((t) => {
+    const chips = view.roster.filter((p) => p.team === t).map((p) => {
+      const on = ui.team === t && ui.player[t] === p.id;
+      return `<button class="br-chip br-team-${t}${on ? " is-on" : ""}" data-player="${p.id}" aria-pressed="${on}">${esc(p.name)}</button>`;
+    }).join("");
+    return `<div class="brs-people"><span class="brs-people-team br-team-${t}">${TEAM_LABEL[t]}</span><div class="br-chips">${chips}</div></div>`;
+  }).join("");
+  const flights = r.allowDemoFlights
+    ? r.demoFlightMinutes.map((m) => `<button class="br-btn br-fly" data-min="${m}">＋${m}分<small>デモ</small></button>`).join("")
+    : "";
+  const t = ui.team;
+  const b = board(t);
+  let hint = "";
+  if (b.state.goalAt) {
+    hint = `${TEAM_LABEL[t]} はゴール済み。この盤面はもう壊せません（飛行の記録は続けられます）。`;
+  } else if (ended(t)) {
+    hint = `ステージの期間が終わりました。「新しいステージを始める」で次へ。`;
+  } else if (b.state.capLeft <= 0) {
+    hint = `このステージの使用上限（${b.state.cap}pt）に達しました。飛行の記録は続けられます。${b.state.goalOpen ? "ゴールしましょう。" : ""}`;
+  } else if (goalReady(t)) {
+    hint = `ゴールできます。ゴールのマスをタップするか「ゴールする」で確定。残りの ${b.state.spendable}pt で壊してからでも OK。`;
+  } else {
+    const bc = breakableCells(b.stage, r, asRaceState(b.state, false), t);
+    if (bc.some((x) => x.affordable)) {
+      hint = `点線で光るブロックをタップ → ドローンが隣へ移動 → <b>爆弾</b>で壊す（今使える ${b.state.spendable}pt）。`;
+    } else if (bc.length > 0) {
+      const cheapest = Math.min(...bc.map((x) => checkBreak(b.stage, r, { ...asRaceState(b.state, false), winner: null }, t, x.key).cost));
+      const short = cheapest - b.state.points;
+      hint = cheapest > b.state.capLeft
+        ? `残り枠 ${b.state.capLeft}pt では次のブロック（${cheapest}pt）を壊せません。`
+        : `次のブロックまで あと <b>${short}pt</b>（約${minutesForPoints(short, multOf(t))}分の飛行）。まず飛行を記録しよう。`;
+    }
+  }
+  return `
+    <h2 class="brs-h">操作</h2>
+    <div class="br-row"><span class="br-label">操作する人</span><div class="brs-people-wrap">${groups}</div></div>
+    <div class="br-row"><span class="br-label">${esc(nameOf(ui.player[t]))} の飛行を記録</span>
+      <div class="br-chips">${flights}
+        <label class="br-btn br-file">ログファイル<small>複数可</small><input type="file" class="br-file-input" multiple hidden></label>
+      </div>
+    </div>
+    <p class="br-hint">${hint}</p>`;
 }
 
 function emptyStats(): PlayerStats {
@@ -435,76 +533,144 @@ function runPlayers(run: StrategyRunView): Record<string, PlayerStats> {
   return out;
 }
 
-function ranking(run: StrategyRunView): { player: Player; total: number; stats: PlayerStats }[] {
+/** ステージの成績を両チームで比べる（結果の画面と「ステージの結果」タブで共通） */
+function teamFacts(run: StrategyRunView, t: TeamId) {
+  const b = run.boards[t];
+  const s = b.state;
+  const sc = b.score;
+  const ps = Object.values(s.players);
+  return {
+    total: sc.total,
+    speed: sc.speed ?? 0,
+    speedFixed: sc.speed !== null,
+    destruction: sc.destruction,
+    goalMs: s.goalAt ? Date.parse(s.goalAt) - Date.parse(run.window.started_at) : null,
+    broken: s.broken,
+    spent: s.spent,
+    cap: s.cap,
+    perPt: s.spent > 0 ? s.broken / s.spent : 0,
+    gained: s.earned + s.dropped,
+    minutes: ps.reduce((a, p) => a + p.flightMinutes, 0),
+    flights: ps.reduce((a, p) => a + p.flights, 0),
+  };
+}
+
+/** どこで差がついたかを文章で */
+function analysis(run: StrategyRunView): string[] {
+  const A = teamFacts(run, "A");
+  const B = teamFacts(run, "B");
+  const out: string[] = [];
+  const dS = A.speed - B.speed;
+  const dD = A.destruction - B.destruction;
+  const lead = (d: number) => (d > 0 ? "Team A" : "Team B");
+  const goalText = (f: typeof A, t: TeamId) => f.goalMs !== null ? `${TEAM_LABEL[t]} は開始から ${fmtSpan(f.goalMs)} でゴール` : `${TEAM_LABEL[t]} はゴールせず（Speed 0）`;
+  out.push(`Speed：${goalText(A, "A")}、${goalText(B, "B")}。${dS === 0 ? "差なし" : `${lead(dS)} が ${Math.abs(dS)}点 上回った`}`);
+  out.push(`Destruction：破壊数 A ${A.broken}個 / B ${B.broken}個。${dD === 0 ? "差なし" : `${lead(dD)} が ${Math.abs(dD)}点 上回った`}`);
+  out.push(`ポイントの使い方：1ptあたりの破壊 A ${A.perPt.toFixed(2)}個 / B ${B.perPt.toFixed(2)}個（使用 A ${A.spent}pt・B ${B.spent}pt）`);
+  const w = run.outcome.winner ?? (A.total === B.total ? null : A.total > B.total ? "A" : "B");
+  if (w) {
+    const dsw = w === "A" ? dS : -dS;
+    const ddw = w === "A" ? dD : -dD;
+    const why = dsw > 0 && ddw > 0 ? "Speed・Destruction の両方で上回った"
+      : dsw >= ddw ? `ゴールの早さ（Speed）の差が決め手。Destruction では ${ddw < 0 ? `${-ddw}点 負けていた` : "差がなかった"}`
+      : `壊した数（Destruction）の差が決め手。Speed では ${dsw < 0 ? `${-dsw}点 負けていた` : "差がなかった"}`;
+    out.push(`${run.outcome.final ? "勝因" : "今リードしている理由"}：${TEAM_LABEL[w]} は ${why}`);
+    const fw = w === "A" ? A : B;
+    const fl = w === "A" ? B : A;
+    if (fw.minutes < fl.minutes) out.push(`飛行時間は ${TEAM_LABEL[w]} の方が少ない（${fmtHM(fw.minutes)} 対 ${fmtHM(fl.minutes)}）。ポイントの使い方で飛行量の差を埋めた`);
+    else if (fw.minutes > fl.minutes) out.push(`飛行時間も ${TEAM_LABEL[w]} の方が多い（${fmtHM(fw.minutes)} 対 ${fmtHM(fl.minutes)}）`);
+  } else {
+    out.push("合計点が同じ（引き分け）");
+  }
+  return out;
+}
+
+function renderComparison(run: StrategyRunView): string {
+  const f = { A: teamFacts(run, "A"), B: teamFacts(run, "B") };
+  const max = run.rules.score.speedMax + run.rules.score.destructionMax;
+  const bars = TEAM_IDS.map((t) => `
+    <div class="brs-vs-row br-team-${t}">
+      <span class="brs-vs-name">${TEAM_LABEL[t]}</span>
+      <span class="brs-vs-bar" role="img" aria-label="${TEAM_LABEL[t]}：Speed ${f[t].speed}点＋Destruction ${f[t].destruction}点">
+        <span class="is-speed" style="width:${pct(f[t].speed, max)}%"></span><span class="is-dest" style="width:${pct(f[t].destruction, max)}%"></span>
+      </span>
+      <b class="num">${f[t].total}</b>
+    </div>`).join("");
+  type Row = [string, (t: TeamId) => string, ((t: TeamId) => number) | null, boolean];
+  const rows: Row[] = [
+    ["総合得点", (t) => `<b>${f[t].total}</b>`, (t) => f[t].total, true],
+    ["Speed Score", (t) => `${f[t].speed}${f[t].speedFixed ? "" : "<small>（未確定）</small>"}`, (t) => f[t].speed, true],
+    ["ゴール到達", (t) => (f[t].goalMs !== null ? `開始から ${fmtSpan(f[t].goalMs!)}` : "未到達"), (t) => (f[t].goalMs === null ? -Infinity : -f[t].goalMs!), true],
+    ["Destruction Score", (t) => `${f[t].destruction}`, (t) => f[t].destruction, true],
+    ["累計破壊数", (t) => `${f[t].broken}個`, (t) => f[t].broken, true],
+    ["累計使用ポイント", (t) => `${f[t].spent} / ${f[t].cap}pt`, null, false],
+    ["1ptあたりの破壊数", (t) => f[t].perPt.toFixed(2), (t) => f[t].perPt, true],
+    ["累計獲得ポイント", (t) => `${f[t].gained}pt`, null, false],
+    ["飛行（このステージ）", (t) => `${f[t].flights}回・${fmtHM(f[t].minutes)}`, null, false],
+  ];
+  const body = rows.map(([label, show, val]) => {
+    const better = val && val("A") !== val("B") ? (val("A") > val("B") ? "A" : "B") : null;
+    return `<tr><th>${label}</th>${TEAM_IDS.map((t) => `<td class="${better === t ? "is-better" : ""}">${show(t)}</td>`).join("")}</tr>`;
+  }).join("");
   const ps = runPlayers(run);
-  return view.roster
-    .map((p) => {
-      const stats = ps[p.id] ?? emptyStats();
-      return { player: p, total: stats.earned + stats.picked, stats };
-    })
-    .sort((a, b) => b.total - a.total || b.stats.broken - a.stats.broken);
+  const people = TEAM_IDS.map((t) => {
+    const b = run.boards[t];
+    const list = view.roster.filter((p) => p.team === t).map((p) => {
+      const s = ps[p.id] ?? emptyStats();
+      const goal = b.state.goalBy === p.id ? `<em>GOAL</em>` : "";
+      return `<li><span class="brs-p-name">${esc(p.name)}${goal}</span><span>飛行 ${fmtHM(s.flightMinutes)}（${s.flights}回）・稼いだ ${s.earned}pt・使った ${s.spent}pt・壊した ${s.broken}個${s.picked ? `・拾った ${s.picked}pt` : ""}</span></li>`;
+    }).join("");
+    return `<div class="brs-people-result br-team-${t}"><div class="brs-people-title">${TEAM_LABEL[t]} の個人の貢献</div><ul>${list}</ul></div>`;
+  }).join("");
+  return `
+    <div class="brs-vs">${bars}<p class="brs-vs-legend"><i class="is-speed"></i>Speed <i class="is-dest"></i>Destruction（${max}点満点）</p></div>
+    <table class="br-table brs-compare">
+      <thead><tr><th></th>${TEAM_IDS.map((t) => `<th class="br-th-${t}">${TEAM_LABEL[t]}</th>`).join("")}</tr></thead>
+      <tbody>${body}</tbody>
+    </table>
+    <div class="brs-why"><div class="brs-why-title">勝敗の分かれ目</div><ul>${analysis(run).map((l) => `<li>${esc(l)}</li>`).join("")}</ul></div>
+    <div class="brs-people-results">${people}</div>`;
 }
 
 function renderRecords(): string {
   const c = cur();
-  const tabs: [RecordsTab, string][] = [["team", "チーム"], ["people", "個人（通算）"], ["log", "このステージの記録"], ["past", "過去のステージ"]];
+  const tabs: [RecordsTab, string][] = [["result", "ステージの結果"], ["people", "個人の活動記録"], ["log", "操作履歴"]];
   const tabHtml = tabs.map(([id, label]) =>
     `<button class="br-tab${ui.tab === id ? " is-on" : ""}" data-tab="${id}" aria-pressed="${ui.tab === id}">${label}</button>`).join("");
   let body = "";
-  if (ui.tab === "team") {
-    const row = (label: string, f: (t: TeamId) => string) =>
-      `<tr><th>${label}</th>${TEAM_IDS.map((t) => `<td>${f(t)}</td>`).join("")}</tr>`;
-    const s = (t: TeamId) => c.boards[t].state;
-    const sc = (t: TeamId) => c.boards[t].score;
-    body = `<table class="br-table">
-      <thead><tr><th></th>${TEAM_IDS.map((t) => `<th class="br-th-${t}">${TEAM_LABEL[t]}</th>`).join("")}</tr></thead>
-      <tbody>
-      ${row("保有ポイント", (t) => `${s(t).points}pt`)}
-      ${row("飛行で獲得（このステージ）", (t) => `${s(t).earned}pt`)}
-      ${row("ブロックから拾った", (t) => `${s(t).dropped}pt`)}
-      ${row("使ったポイント", (t) => `${s(t).spent}pt`)}
-      ${row("使用上限", (t) => `${s(t).cap}pt`)}
-      ${row("残り使用可能", (t) => `${s(t).capLeft}pt`)}
-      ${row("壊したブロック", (t) => `${s(t).broken} / ${s(t).breakable}個`)}
-      ${row("ゴールまで（目安）", (t) => { const g = goalCost(t); return s(t).goalAt ? "ゴール済み" : g === null ? "届かない" : `${g}pt`; })}
-      ${row("Speed Score", (t) => sc(t).speed !== null ? `${sc(t).speed}（確定）` : `${sc(t).speedIfNow}（見込み）`)}
-      ${row("Destruction Score", (t) => `${sc(t).destruction}`)}
-      ${row("総合得点", (t) => `<b>${sc(t).total}</b>`)}
-      </tbody></table>
-      <p class="br-note">Speed＝${rules().score.speedMax}点 ×（1 − ゴールまでの時間 ÷ ステージの期間）。Destruction＝${rules().score.destructionMax}点 × 壊した数 ÷ ${destructionTarget(rules(), s("A"))}個（上限あり）。攻略中の Speed は「今ゴールしたら」の見込みで、合計には入れていません。</p>`;
+  if (ui.tab === "result") {
+    const past = view.past.length
+      ? `<div class="brs-why-title">過去のステージ</div><ul class="br-log">${view.past.map((r) => {
+          const o = r.outcome;
+          return `<li${o.winner ? ` class="br-li-${o.winner}"` : ""}><span>ステージ ${r.index}${r.run.demo_time ? "（デモ）" : ""}</span>
+            <b>${o.winner ? `${TEAM_LABEL[o.winner]} 勝利` : "引き分け"}</b>
+            <time>A ${o.totals.A}点（${r.boards.A.score.speed ?? 0}+${r.boards.A.score.destruction}） − B ${o.totals.B}点（${r.boards.B.score.speed ?? 0}+${r.boards.B.score.destruction}）</time></li>`;
+        }).join("")}</ul><p class="br-note">過去のステージは、そのステージを始めたときのルールで計算しています。</p>`
+      : "";
+    body = `<p class="br-note">${c.outcome.final ? "このステージの結果（確定）" : "このステージの途中経過（暫定。攻略中の Speed は合計に入れていません）"}</p>${renderComparison(c)}${past}`;
   } else if (ui.tab === "people") {
     const rows = view.roster.map((p) => {
       const s = view.lifetime[p.id];
-      return `<tr class="br-tr-${p.team}"><th>${esc(p.name)}</th><td>${s.flights}回</td><td>${fmtHM(s.flightMinutes)}</td><td>${s.earned}pt</td><td>${s.picked}pt</td><td>${s.broken}個</td><td>${s.spent}pt</td></tr>`;
+      const d = view.lifetimeDemo[p.id] ?? { flights: 0, minutes: 0 };
+      return `<tr class="br-tr-${p.team}"><th>${esc(p.name)}</th><td>${s.flights - d.flights}回・${fmtHM(s.flightMinutes - d.minutes)}</td><td>${d.flights}回・${fmtHM(d.minutes)}</td><td>${s.earned}pt</td><td>${s.picked}pt</td><td>${s.broken}個</td><td>${s.spent}pt</td></tr>`;
     }).join("");
     body = `<table class="br-table br-table-people">
-      <thead><tr><th></th><th>飛行</th><th>時間</th><th>稼いだ</th><th>拾った</th><th>壊した</th><th>使った</th></tr></thead>
+      <thead><tr><th></th><th>実際の飛行</th><th>デモ</th><th>稼いだ</th><th>拾った</th><th>壊した</th><th>使った</th></tr></thead>
       <tbody>${rows}</tbody></table>
-      <p class="br-note">個人の記録はステージが変わっても残ります。上限に達した後・ゴール後の飛行も「飛行」「時間」「稼いだ」に入ります。</p>`;
-  } else if (ui.tab === "log") {
-    const all = TEAM_IDS.flatMap((t) => c.boards[t].state.timeline).sort((x, y) => (x.at < y.at ? 1 : -1)).slice(0, 50);
+      <p class="br-note">個人の記録はステージが変わっても残ります。上限に達した後・ゴール後の飛行も記録されます。「デモ」はデモ用ボタンで足した飛行（実際の飛行記録とは分けて表示）。</p>`;
+  } else {
+    const all = TEAM_IDS.flatMap((t) => c.boards[t].state.timeline).sort((x, y) => (x.at < y.at ? 1 : -1)).slice(0, 60);
     const items = all.map((e) => {
       const who = esc(nameOf(e.player_id));
       const when = `${fmtDateJa(e.at)} ${fmtTimeJa(e.at)}`;
-      if (e.type === "earn") return `<li class="br-li-${e.team}"><span>${who} が ${e.minutes}分飛行${e.demo ? "（デモ）" : ""}</span><b class="plus">+${e.delta}pt</b><time>${when}</time></li>`;
-      if (e.type === "bomb") return `<li class="br-li-${e.team}"><span>${who} の爆弾でブロック${e.broken.length}個を破壊</span><b class="minus">${e.delta}pt</b><time>${when}</time></li>`;
-      if (e.type === "drop") return `<li class="br-li-${e.team}"><span>${who} がブロックからポイントを拾った</span><b class="plus">+${e.delta}pt</b><time>${when}</time></li>`;
-      if (e.type === "break") return `<li class="br-li-${e.team}"><span>${who} が ${cellLabel(e.cell)}を破壊</span><b class="minus">${e.delta}pt</b><time>${when}</time></li>`;
-      return `<li class="br-li-${e.team} br-li-goal"><span>${TEAM_LABEL[e.team]} がゴールに到達（${who}）</span><b>GOAL</b><time>${when}</time></li>`;
+      const tag = `<i class="brs-log-team br-team-${e.team}">${e.team}</i>`;
+      if (e.type === "earn") return `<li class="br-li-${e.team}"><span>${tag}${who} が ${e.minutes}分飛行${e.demo ? "（デモ）" : ""}</span><b class="plus">+${e.delta}pt</b><time>${when}</time></li>`;
+      if (e.type === "bomb") return `<li class="br-li-${e.team}"><span>${tag}${who} の爆弾でブロック${e.broken.length}個を破壊</span><b class="minus">${e.delta}pt</b><time>${when}</time></li>`;
+      if (e.type === "drop") return `<li class="br-li-${e.team}"><span>${tag}${who} がブロックからポイントを拾った</span><b class="plus">+${e.delta}pt</b><time>${when}</time></li>`;
+      if (e.type === "break") return `<li class="br-li-${e.team}"><span>${tag}${who} が ${cellLabel(e.cell)}を破壊</span><b class="minus">${e.delta}pt</b><time>${when}</time></li>`;
+      return `<li class="br-li-${e.team} br-li-goal"><span>${tag}${who} がゴールを宣言（Speed 確定）</span><b>GOAL</b><time>${when}</time></li>`;
     }).join("");
     body = items ? `<ul class="br-log">${items}</ul>` : `<p class="br-note">まだ記録がありません。飛行を記録してみてください。</p>`;
-  } else {
-    body = view.past.length
-      ? `<ul class="br-log">${view.past.map((r) => {
-          const o = r.outcome;
-          const top = ranking(r)[0];
-          return `
-          <li${o.winner ? ` class="br-li-${o.winner}"` : ""}><span>ステージ ${r.index}${r.run.demo_time ? "（デモ）" : ""}</span>
-          <b>${o.winner ? `${TEAM_LABEL[o.winner]} 勝利` : "引き分け"}</b>
-          <time>A ${o.totals.A}点（${r.boards.A.score.speed ?? 0}+${r.boards.A.score.destruction}） − B ${o.totals.B}点（${r.boards.B.score.speed ?? 0}+${r.boards.B.score.destruction}） ・獲得1位：${top && top.total > 0 ? `${esc(top.player.name)}（${top.total}pt）` : "—"}</time></li>`;
-        }).join("")}</ul>
-        <p class="br-note">過去のステージは、そのステージを始めたときのルールで計算しています（設定を変えても結果は変わりません）。</p>`
-      : `<p class="br-note">まだ終わったステージはありません。</p>`;
   }
   return `<div class="br-tabs" role="group" aria-label="記録">${tabHtml}</div><div class="br-records-body">${body}</div>`;
 }
@@ -517,19 +683,24 @@ function renderAdmin(): string {
     : ui.confirm === "wipe"
       ? `<div class="br-confirm"><p>戦略版のデモデータ（飛行・破壊・個人の記録）をすべて消します。従来の Block Race と陣取りモードのデータは消えません。</p>
         <button class="br-btn br-cancel">やめる</button><button class="br-btn br-ok br-danger" data-ok="wipe">消す</button></div>`
-      : "";
+      : ui.confirm === "end"
+        ? `<div class="br-confirm"><p>ステージの終了時刻まで時間を進めます（デモ）。ゴールしていないチームの Speed は 0 になり、結果が確定します。</p>
+        <button class="br-btn br-cancel">やめる</button><button class="br-btn br-ok" data-ok="end">終了まで進める</button></div>`
+        : "";
   const skips = r.demoSkipHours.length
-    ? `<div class="br-row"><span class="br-label">時間を進める</span><div class="br-chips">
+    ? `<div class="br-row"><span class="br-label">時間の経過</span><div class="br-chips">
         ${r.demoSkipHours.map((h) => `<button class="br-btn brs-skip" data-skip="${h}">＋${h % 24 === 0 ? `${h / 24}日` : `${h}時間`}<small>デモ</small></button>`).join("")}
+        ${cur().outcome.final ? "" : `<button class="br-btn brs-end">ステージ終了まで進める<small>デモ</small></button>`}
       </div></div>
-      <p class="br-note">デモで進めた時間：合計 ${view.skippedHours}時間。時間を進めたステージは「デモ（時間操作あり）」として記録し、実際の成績と区別します。</p>`
+      <p class="br-note">デモで進めた時間：合計 ${Math.round(view.skippedHours)}時間。時間を進めたステージは「デモ（時間操作あり）」として記録し、実際の成績と区別します。</p>`
     : "";
   return `
+    <h2 class="brs-h">デモ用</h2>
     ${skips}
     <label class="br-toggle"><input type="checkbox" class="br-route-toggle"${ui.showRoute ? " checked" : ""}> 最安ルートの目安を表示（白い点）</label>
     <div class="br-admin-btns">
       <button class="br-btn br-new">新しいステージを始める</button>
-      <button class="br-btn br-wipe">デモデータをすべて消す</button>
+      <button class="br-btn br-wipe">実験版をリセット</button>
       <button class="br-btn brc-open">動作チェック</button>
     </div>
     ${confirm}`;
@@ -544,18 +715,16 @@ function render(): void {
   }
   root.dataset.active = ui.team;
   root.querySelector(".br-stage")!.textContent = `STAGE ${cur().index}`;
-  root.querySelector(".brs-stage-wrap")!.innerHTML = renderStageBar();
-  root.querySelector(".br-score")!.innerHTML = renderScore();
-  root.querySelector(".br-control")!.innerHTML = renderControl();
-  root.querySelector(".br-board-wrap")!.innerHTML = renderMainBoard();
-  const rival = root.querySelector(".brs-rival-wrap") as HTMLElement;
-  rival.innerHTML = renderRivalBoard();
-  const boards = root.querySelector(".brs-boards") as HTMLElement;
-  boards.dataset.active = ui.team;
-  boards.classList.toggle("is-rival-open", ui.showRival);
-  const toggle = root.querySelector(".brs-rival-toggle") as HTMLElement;
-  toggle.textContent = ui.showRival ? "相手の盤面を閉じる" : `${TEAM_LABEL[ui.team === "A" ? "B" : "A"]} の盤面を見る`;
-  root.querySelector(".br-panel")!.innerHTML = renderPanel();
+  root.querySelector(".brs-top")!.innerHTML = renderTop();
+  root.querySelector(".brs-tabs")!.innerHTML = renderTabs();
+  const arena = root.querySelector(".brs-arena") as HTMLElement;
+  arena.dataset.view = ui.view;
+  for (const t of TEAM_IDS) {
+    const col = root.querySelector(`.brs-col-${t}`) as HTMLElement;
+    col.classList.toggle("is-active", ui.team === t);
+    col.innerHTML = renderColumn(t);
+  }
+  root.querySelector(".brs-operate")!.innerHTML = renderOperate();
   root.querySelector(".br-records")!.innerHTML = renderRecords();
   root.querySelector(".br-admin")!.innerHTML = renderAdmin();
   // 両チームの攻略が終わった（または期間が終わった）ら、結果を一度だけ出す
@@ -574,28 +743,28 @@ function toast(msg: string): void {
   toastTimer = window.setTimeout(() => el.classList.remove("is-on"), 2400);
 }
 
-function mainLayer(): HTMLElement | null {
-  return root?.querySelector(".br-board-wrap .br-layer") ?? null;
+function colEl(team: TeamId): HTMLElement | null {
+  return root?.querySelector(`.brs-col-${team}`) ?? null;
 }
 
-function addOverlay(k: CellKey, className: string, html = "", ms = 0): HTMLElement | null {
-  const layer = mainLayer();
+function addOverlay(team: TeamId, k: CellKey, className: string, html = "", ms = 0): HTMLElement | null {
+  const layer = colEl(team)?.querySelector(".br-layer");
   if (!layer) return null;
   const el = document.createElement("div");
   el.className = className;
-  el.setAttribute("style", placeStyle(board(ui.team), k));
+  el.setAttribute("style", placeStyle(board(team), k));
   el.innerHTML = html;
   layer.append(el);
   if (ms > 0) later(() => el.remove(), ms);
   return el;
 }
 
-function moveDrone(team: TeamId, path: CellKey[], then?: () => void): void {
+function moveDrone(team: TeamId, path: CellKey[], then?: () => void, save = true): void {
   if (path.length === 0) {
     then?.();
     return;
   }
-  const el = root?.querySelector(`.br-board-wrap .br-drone-${team}`) as HTMLElement | null;
+  const el = colEl(team)?.querySelector(`.br-drone-${team}`) as HTMLElement | null;
   const step = reducedMotion() ? 0 : STEP_MS;
   busy = true;
   el?.classList.add("is-moving");
@@ -604,7 +773,8 @@ function moveDrone(team: TeamId, path: CellKey[], then?: () => void): void {
   }, step * i));
   later(() => {
     busy = false;
-    safely("ドローンの位置", () => store.setDrone({ kind: "team", team }, path[path.length - 1]));
+    el?.classList.remove("is-moving");
+    if (save) safely("ドローンの位置", () => store.setDrone({ kind: "team", team }, path[path.length - 1]));
     render();
     then?.();
   }, step * path.length + 20);
@@ -623,13 +793,13 @@ function placeBomb(): void {
     return;
   }
   const flames = blastPath(b.stage, rules(), b.state.opened, team, at);
-  const hadGoal = !!b.state.goalAt;
+  const wasOpen = b.state.goalOpen;
   const fuse = reducedMotion() ? 0 : FUSE_MS;
 
   busy = true;
-  const bombEl = fuse > 0 ? addOverlay(at, "br-bomb", `<i class="br-spark" style="background-image:${SPRITES.spark}"></i>`) : null;
+  const bombEl = fuse > 0 ? addOverlay(team, at, "br-bomb", `<i class="br-spark" style="background-image:${SPRITES.spark}"></i>`) : null;
   if (bombEl) bombEl.style.backgroundImage = SPRITES.bomb[team];
-  root?.querySelector(`.br-board-wrap .br-drone-${team}`)?.classList.add("is-lifting");
+  colEl(team)?.querySelector(`.br-drone-${team}`)?.classList.add("is-lifting");
 
   later(() => {
     busy = false;
@@ -640,48 +810,99 @@ function placeBomb(): void {
     }
     ui.selected = null;
     render();
-    explode(at, flames, check.targets.map((h) => h.key), check.cost, team);
+    explode(team, at, flames, check.targets.map((h) => h.key), check.cost);
     const tl = board(team).state.timeline;
     const last = [...tl].reverse().find((e) => e.type === "bomb");
     const drops = last ? tl.flatMap((e) => (e.type === "drop" && e.id.startsWith(`${last.id}:`) ? [e] : [])) : [];
     drops.forEach((d, i) => later(() => {
-      addOverlay(d.cell, "br-drop", `<span style="background-image:${SPRITES.coin}"></span><b>+${d.delta}</b>`, 1500);
+      addOverlay(team, d.cell, "br-drop", `<span style="background-image:${SPRITES.coin}"></span><b>+${d.delta}</b>`, 1500);
     }, 380 + i * 120));
     if (drops.length) later(() => toast(`ブロックから ${drops.reduce((s, d) => s + d.delta, 0)}pt 出た！（使用上限は増えません）`), 450);
-    if (!hadGoal && board(team).state.goalAt) later(() => showGoal(team), 1100);
+    if (!wasOpen && board(team).state.goalOpen) {
+      later(() => toast(`${TEAM_LABEL[team]}：ゴールへの道が開通！ 今ゴールするか、さらに壊すか選べます`), 900);
+      const goalEl = colEl(team)?.querySelector(".brs-goal") as HTMLElement | null;
+      goalEl?.scrollIntoView?.({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
+    }
   }, fuse);
 }
 
-function explode(at: CellKey, flames: CellKey[], broken: CellKey[], cost: number, team: TeamId): void {
+function explode(team: TeamId, at: CellKey, flames: CellKey[], broken: CellKey[], cost: number): void {
   const brokenSet = new Set(broken);
   const tileKind = (k: CellKey) => tileAt(board(team).stage, k)!.kind;
-  addOverlay(at, "br-flame is-center", `<span style="background-image:${SPRITES.blast}"></span>`, 700);
+  addOverlay(team, at, "br-flame is-center", `<span style="background-image:${SPRITES.blast}"></span>`, 700);
   flames.forEach((k, i) => {
     const [r0, c0] = parseKey(at);
     const [r, c] = parseKey(k);
     const dir = r < r0 ? "up" : r > r0 ? "down" : c < c0 ? "left" : "right";
     later(() => {
-      addOverlay(k, `br-flame is-${dir}`, `<span style="background-image:${SPRITES.blast}"></span>`, 650);
+      addOverlay(team, k, `br-flame is-${dir}`, `<span style="background-image:${SPRITES.blast}"></span>`, 650);
       if (brokenSet.has(k)) {
-        root?.querySelector(`.br-board-wrap .br-cell[data-key="${k}"]`)?.classList.add("just-opened");
+        colEl(team)?.querySelector(`.br-cell[data-key="${k}"]`)?.classList.add("just-opened");
         const debris = [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1.4], [1.4, 0], [0, 1.4], [-1.4, 0]]
           .map(([dx, dy]) => `<i style="--dx:${dx};--dy:${dy}"></i>`).join("");
-        addOverlay(k, `br-fx${tileKind(k) === "hard" ? " is-hard" : ""}`, debris, 800);
+        addOverlay(team, k, `br-fx${tileKind(k) === "hard" ? " is-hard" : ""}`, debris, 800);
       }
     }, 40 + 30 * i);
   });
-  addOverlay(at, `br-fx br-team-${team}`, `<span class="br-ring"></span><b>−${cost}</b>`, 950);
-  const boardEl = root?.querySelector(".br-board-wrap .br-board") as HTMLElement | null;
+  addOverlay(team, at, `br-fx br-team-${team}`, `<span class="br-ring"></span><b>−${cost}</b>`, 950);
+  const boardEl = colEl(team)?.querySelector(".br-board") as HTMLElement | null;
   boardEl?.classList.remove("is-shaking");
   void boardEl?.offsetWidth;
   boardEl?.classList.add("is-shaking");
+}
+
+function winEl(): HTMLElement {
+  return root!.querySelector(".br-win") as HTMLElement;
+}
+
+/** ゴールするかの確認。今の得点の見込みと、使わずに終わるポイントを見せる */
+function openGoalConfirm(t: TeamId): void {
+  const b = board(t);
+  const sc = b.score;
+  const el = winEl();
+  el.innerHTML = `
+    <div class="br-win-card br-team-${t}" role="dialog" aria-label="ゴールの確認">
+      <div class="br-win-scene">
+        <span class="br-win-flag" style="background-image:${SPRITES.goal}"></span>
+        <span class="br-win-drone" style="background-image:${SPRITES.drone[t]}"></span>
+      </div>
+      <div class="brs-confirm-title">${TEAM_LABEL[t]}、ゴールしますか？</div>
+      <table class="br-table brs-result-table"><tbody>
+        <tr><th>Speed（ここで確定）</th><td>${sc.speedIfNow}</td></tr>
+        <tr><th>Destruction（${b.state.broken}個）</th><td>${sc.destruction}</td></tr>
+        <tr><th>TOTAL</th><td><b>${sc.totalIfNow}</b></td></tr>
+      </tbody></table>
+      <p class="br-note">ゴールすると、この盤面ではもう壊せません。${b.state.spendable > 0 ? `今使える ${b.state.spendable}pt（残り枠 ${b.state.capLeft}pt）は使わずに終わります。` : ""}待つと Speed は下がりますが、壊せば Destruction が上がります。</p>
+      <div class="br-admin-btns">
+        <button class="br-btn br-ok brs-goal-ok" data-goal-ok="${t}">ゴールする（確定）</button>
+        <button class="br-btn br-win-close" data-defer="${t}">まだ壊す</button>
+      </div>
+    </div>`;
+  el.hidden = false;
+}
+
+function declareGoal(t: TeamId): void {
+  if (!goalReady(t)) return;
+  const b = board(t);
+  const goal = b.stage.goal;
+  winEl().hidden = true;
+  const from = droneAt(t);
+  // ゴールの隣まで歩いてから、ゴールのマスへ飛ぶ
+  const spot = standingSpotFor(t, goal);
+  const path = [...(spot ? walkPath(t, from, spot) ?? [] : []), goal];
+  moveDrone(t, path, () => {
+    if (!safely("ゴール", () => store.addGoal(ui.player[t], { kind: "team", team: t }, goal))) return;
+    render();
+    showGoal(t);
+  }, false);
 }
 
 /** 1チームがゴールしたとき（そのチームの攻略終了。結果は両チームが終わってから） */
 function showGoal(t: TeamId): void {
   if (cur().outcome.final) { showResult(); return; }
   const b = board(t);
-  const el = root!.querySelector(".br-win") as HTMLElement;
+  const rival = other(t);
+  const el = winEl();
   el.innerHTML = `
     <div class="br-win-card br-team-${t}" role="dialog" aria-label="ゴール">
       <div class="br-win-scene">
@@ -689,13 +910,13 @@ function showGoal(t: TeamId): void {
         <span class="br-win-drone" style="background-image:${SPRITES.drone[t]}"></span>
       </div>
       <div class="br-win-title">${TEAM_LABEL[t]} GOAL!</div>
-      <p class="br-win-who">ゴールを開いたのは <b>${esc(nameOf(b.state.goalBy ?? ""))}</b></p>
+      <p class="br-win-who">ゴールしたのは <b>${esc(nameOf(b.state.goalBy ?? ""))}</b></p>
       <table class="br-table brs-result-table"><tbody>
         <tr><th>Speed（確定）</th><td>${b.score.speed}</td></tr>
         <tr><th>Destruction（${b.state.broken}個）</th><td>${b.score.destruction}</td></tr>
-        <tr><th>合計</th><td><b>${b.score.total}</b></td></tr>
+        <tr><th>TOTAL</th><td><b>${b.score.total}</b></td></tr>
       </tbody></table>
-      <p class="br-note">${TEAM_LABEL[t]} の盤面はここで確定（もう壊せません）。相手チームが終わるか、期間が終わったら勝敗が決まります。</p>
+      <p class="br-note">${TEAM_LABEL[t]} の盤面はここで確定（もう壊せません）。${TEAM_LABEL[rival]} は攻略を続けられます。${TEAM_LABEL[rival]} が終わるか、期間が終わったら勝敗が決まります。</p>
       <div class="br-admin-btns"><button class="br-btn br-win-close">盤面を見る</button></div>
     </div>`;
   el.hidden = false;
@@ -707,27 +928,12 @@ function showResult(): void {
   ui.resultShown = c.run.id;
   const o = c.outcome;
   const tc = o.winner ?? "A";
-  const rows = ranking(c).map((r, i) => `<li class="br-rank-row br-tr-${r.player.team}">
-      <span class="br-rank-no${i < 3 ? ` is-top${i + 1}` : ""}">${i + 1}</span>
-      <span class="br-rank-name">${esc(r.player.name)}</span>
-      <span class="br-rank-pt"><b class="num">${r.total}</b>pt<small>飛行 ${r.stats.earned} ・ 拾った ${r.stats.picked} ・ 壊した ${r.stats.broken}個</small></span>
-    </li>`).join("");
-  const line = (t: TeamId) => {
-    const s = c.boards[t].score;
-    const st = c.boards[t].state;
-    return `<tr class="br-tr-${t}"><th>${TEAM_LABEL[t]}</th><td>${s.speed ?? 0}</td><td>${s.destruction}<small>（${st.broken}個）</small></td><td><b>${s.total}</b></td><td>${st.goalAt ? "ゴール" : "未到達"}</td></tr>`;
-  };
-  const el = root!.querySelector(".br-win") as HTMLElement;
+  const el = winEl();
   el.innerHTML = `
-    <div class="br-win-card br-team-${tc}" role="dialog" aria-label="結果">
+    <div class="br-win-card brs-result-card br-team-${tc}${o.winner ? "" : " is-draw"}" role="dialog" aria-label="結果">
       <div class="br-win-title">${o.winner ? `${TEAM_LABEL[o.winner]} WIN!` : "DRAW"}</div>
-      <p class="br-win-who">ステージ ${c.index} の結果${c.run.demo_time ? "（デモ・時間操作あり）" : ""}</p>
-      <table class="br-table brs-result-table">
-        <thead><tr><th></th><th>Speed</th><th>Destruction</th><th>合計</th><th></th></tr></thead>
-        <tbody>${TEAM_IDS.map(line).join("")}</tbody>
-      </table>
-      <div class="br-win-sub">ポイント獲得ランキング（このステージ）</div>
-      <ol class="br-rank">${rows}</ol>
+      <p class="br-win-who">ステージ ${c.index} の結果${c.run.demo_time ? "（デモ・時間操作あり）" : ""} ・総合得点 A ${o.totals.A} − B ${o.totals.B}</p>
+      ${renderComparison(c)}
       <div class="br-admin-btns">
         <button class="br-btn br-win-close">盤面を見る</button>
         <button class="br-btn br-ok" data-ok="new">次のステージへ</button>
@@ -774,9 +980,23 @@ export async function importFiles(files: File[]): Promise<void> {
 
 function onCellTap(k: CellKey): void {
   const team = ui.team;
+  const b = board(team);
   if (ended(team)) {
     ui.selected = k;
     render();
+    return;
+  }
+  if (k === b.stage.goal) {
+    if (!b.state.goalOpen) {
+      ui.selected = k;
+      render();
+      toast("まだゴールへの道が開いていません。ゴールの隣のブロックを壊そう");
+      return;
+    }
+    // ゴールの隣まで動いてから、ゴールするかを聞く
+    const spot = standingSpotFor(team, k);
+    const at = droneAt(team);
+    moveDrone(team, spot && spot !== at ? walkPath(team, at, spot) ?? [] : [], () => openGoalConfirm(team));
     return;
   }
   const at = droneAt(team);
@@ -791,13 +1011,20 @@ function onCellTap(k: CellKey): void {
     return;
   }
   ui.selected = k;
-  const b = board(team);
   const c = checkBreak(b.stage, rules(), asRaceState(b.state, false), team, k);
   const spot = c.ok || c.reason === "insufficient_points" ? standingSpotFor(team, k) : null;
   if (spot && spot !== at) {
     moveDrone(team, walkPath(team, at, spot) ?? []);
     return;
   }
+  render();
+}
+
+function switchTeam(t: TeamId, player?: string): void {
+  ui.team = t;
+  ui.view = t;
+  if (player) ui.player[t] = player;
+  ui.selected = null;
   render();
 }
 
@@ -808,15 +1035,24 @@ function onClick(ev: Event): void {
 
   if (el.matches(".br-back")) { location.hash = "#/home"; return; }
   if (el.matches(".br-howto")) { openIntro(root, () => {}, rules(), { pages: strategyIntroPages(rules()), seenKey: STRATEGY_INTRO_SEEN_KEY, label: "Block Race 戦略版の遊び方" }); return; }
-  if (el.matches(".br-win-close")) { (root.querySelector(".br-win") as HTMLElement).hidden = true; return; }
-  if (el.matches(".brs-rival-toggle")) { ui.showRival = !ui.showRival; render(); return; }
+  if (el.dataset.defer) { ui.goalDeferred[el.dataset.defer as TeamId] = true; winEl().hidden = true; render(); return; }
+  if (el.matches(".br-win-close")) { winEl().hidden = true; return; }
+  if (el.matches(".brs-show-result")) { showResult(); return; }
   if (el.matches(".brc-open")) { openCheckPanel(root, snapshot); return; }
+  if (el.dataset.view) { ui.view = el.dataset.view as TeamId; render(); return; }
+  if (el.dataset.tab) { ui.tab = el.dataset.tab as RecordsTab; render(); return; }
   if (busy) {
-    if (el.matches(".br-bomb-btn") || el.dataset.key) toast("ドローンの移動中・爆発待ちです。少し待ってからもう一度");
+    if (el.matches(".br-bomb-btn") || el.dataset.key || el.dataset.goal || el.dataset.goalOk) toast("ドローンの移動中・爆発待ちです。少し待ってからもう一度");
     return;
   }
-  if (el.dataset.team) { ui.team = el.dataset.team as TeamId; ui.selected = null; render(); return; }
-  if (el.dataset.player) { ui.player[ui.team] = el.dataset.player; render(); return; }
+  if (el.dataset.take) { switchTeam(el.dataset.take as TeamId); toast(`${TEAM_LABEL[ui.team]}（${nameOf(ui.player[ui.team])}）を操作します`); return; }
+  if (el.dataset.player) {
+    const p = view.roster.find((x) => x.id === el.dataset.player);
+    if (p) switchTeam(p.team, p.id);
+    return;
+  }
+  if (el.dataset.goal) { openGoalConfirm(el.dataset.goal as TeamId); return; }
+  if (el.dataset.goalOk) { declareGoal(el.dataset.goalOk as TeamId); return; }
   if (el.dataset.min) {
     const m = Number(el.dataset.min);
     if (!safely("飛行の記録", () => store.addDemoFlight(ui.player[ui.team], m))) { render(); return; }
@@ -833,15 +1069,23 @@ function onClick(ev: Event): void {
   }
   if (el.dataset.key) { onCellTap(el.dataset.key); return; }
   if (el.matches(".br-bomb-btn")) { placeBomb(); return; }
-  if (el.dataset.tab) { ui.tab = el.dataset.tab as RecordsTab; render(); return; }
+  if (el.matches(".brs-end")) { ui.confirm = "end"; render(); return; }
   if (el.matches(".br-new")) { ui.confirm = "new"; render(); return; }
   if (el.matches(".br-wipe")) { ui.confirm = "wipe"; render(); return; }
   if (el.matches(".br-cancel")) { ui.confirm = null; render(); return; }
+  if (el.dataset.ok === "end") {
+    ui.confirm = null;
+    if (!safely("時間送り", () => store.skipToEnd())) return;
+    render();
+    toast("ステージの終了時刻まで進めました（デモ）");
+    return;
+  }
   if (el.dataset.ok === "new") {
     if (!safely("新しいステージ", () => store.startNewRun())) return;
     ui.confirm = null;
     ui.selected = null;
-    (root.querySelector(".br-win") as HTMLElement).hidden = true;
+    ui.goalDeferred = { A: false, B: false };
+    winEl().hidden = true;
     render();
     toast("新しいステージを始めました（両チームに同じ盤面）");
     return;
@@ -852,6 +1096,7 @@ function onClick(ev: Event): void {
     ui.confirm = null;
     ui.selected = null;
     ui.resultShown = null;
+    ui.goalDeferred = { A: false, B: false };
     render();
     toast("戦略版のデモデータを消しました");
   }
@@ -896,10 +1141,11 @@ export function mount(parent: HTMLElement, _ctx: RouterContext): void {
       A: roster.find((p) => p.team === "A")?.id ?? "",
       B: roster.find((p) => p.team === "B")?.id ?? "",
     },
+    view: "A",
     selected: null,
     showRoute: true,
-    showRival: false,
-    tab: "team",
+    goalDeferred: { A: false, B: false },
+    tab: "result",
     confirm: null,
     resultShown: null,
   };
@@ -908,26 +1154,25 @@ export function mount(parent: HTMLElement, _ctx: RouterContext): void {
   root.className = "br-screen brs-screen";
   root.dataset.screen = "block-race-strategy";
   root.innerHTML = `
-    <header class="br-header">
-      <button class="br-back" aria-label="陣取りモードに戻る">‹ 陣取り</button>
-      <div class="br-title">BLOCK RACE <span class="br-badge">戦略版</span></div>
-      <span class="br-stage"></span>
-    </header>
-    <div class="br-lead">
-      <p>各チームに同じ盤面。1ステージで使えるポイントには上限があり、ゴールの速さ（Speed）と壊したブロック数（Destruction）の合計点で勝負。</p>
-      <button class="br-howto" aria-label="遊び方を見る">？ 遊び方</button>
+    <div class="brs-sticky">
+      <header class="br-header">
+        <button class="br-back" aria-label="陣取りモードに戻る">‹ 陣取り</button>
+        <div class="br-title">BLOCK RACE <span class="br-badge">戦略版</span></div>
+        <span class="br-stage"></span>
+        <button class="br-howto" aria-label="遊び方を見る">？ 遊び方</button>
+      </header>
+      <nav class="brs-tabs" aria-label="表示する盤面"></nav>
     </div>
-    <div class="brs-stage-wrap"></div>
-    <section class="br-score"></section>
-    <section class="br-control br-card"></section>
-    <button class="br-btn brs-rival-toggle"></button>
-    <div class="brs-boards">
-      <section class="br-board-wrap"></section>
-      <section class="brs-rival-wrap"></section>
+    <section class="brs-top br-card" aria-label="ステージ"></section>
+    <div class="brs-arena">
+      <section class="brs-col brs-col-A br-team-A" aria-label="Team A"></section>
+      <section class="brs-col brs-col-B br-team-B" aria-label="Team B"></section>
     </div>
-    <section class="br-panel br-card" aria-live="polite"></section>
-    <section class="br-records br-card"></section>
-    <section class="br-admin br-card"></section>
+    <div class="brs-bottom">
+      <section class="br-card brs-operate br-control"></section>
+      <section class="br-card br-records"></section>
+      <section class="br-card br-admin"></section>
+    </div>
     <div class="br-win" hidden></div>
     <div class="br-toast" role="status" aria-live="polite"></div>`;
   parent.append(root);
@@ -943,7 +1188,7 @@ export function mount(parent: HTMLElement, _ctx: RouterContext): void {
     }
   });
   render();
-  // 残り時間の表示を1分ごとに更新する（操作中は待つ）
+  // 残り時間・Speed の見込みを1分ごとに更新する（操作中は待つ）
   tickTimer = window.setInterval(() => { if (!busy) render(); }, 60000);
 
   showLoading(root, reducedMotion() ? 300 : LOADING_MS, () => {
