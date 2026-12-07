@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // Block Race（実験版）：既存のポイント計算の再利用、端末内保存、画面の通しのテスト。
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BLOCK_RACE_CONFIG, DEMO_ROSTER } from "../src/block-race/config";
 import { cheapestRoute } from "../src/block-race/engine";
 import { currentMultiplier, minutesForPoints, toEarnEvents } from "../src/block-race/points";
@@ -113,7 +113,8 @@ describe("画面（#/block-race）", () => {
     return Number(document.querySelector(`.br-team-${team} .br-team-points .num`)!.textContent);
   }
 
-  it("飛行を記録 → 光ったブロックを2回タップで破壊 → ポイントが減る", () => {
+  it("飛行を記録 → 光ったブロックを2回タップ → 爆弾が爆発して破壊 → ポイントが減る", () => {
+    vi.useFakeTimers();
     blockRace.mount(document.body, ctx);
     expect(pointsOf("A")).toBe(0);
     (document.querySelector('[data-min="15"]') as HTMLElement).click();
@@ -122,10 +123,20 @@ describe("画面（#/block-race）", () => {
     const cell = () => document.querySelector('.br-cell[data-key="0,2"]') as HTMLElement;
     expect(cell().classList.contains("is-breakable")).toBe(true);
     cell().click(); // 選ぶ
-    cell().click(); // 壊す
+    cell().click(); // 爆弾を置く
+    // 導火線が燃えている間は、まだ壊れていない（爆弾が置かれている）
+    expect(document.querySelector(".br-bomb")).not.toBeNull();
+    expect(pointsOf("A")).toBe(15);
+    cell().click(); // 爆発待ちの連打は受け付けない（二重に置かない）
+    expect(document.querySelectorAll(".br-bomb")).toHaveLength(1);
+
+    vi.advanceTimersByTime(600);
+    expect(document.querySelector(".br-bomb")).toBeNull();
+    expect(document.querySelector(".br-fx .br-blast")).not.toBeNull();
     expect(pointsOf("A")).toBe(15 - cfg.blockCost.brick);
     expect(cell().classList.contains("open-A")).toBe(true);
     blockRace.unmount();
+    vi.useRealTimers();
   });
 
   it("チームを切り替えると Team B として操作できる", () => {

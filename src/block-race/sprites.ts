@@ -136,7 +136,53 @@ const goal = sprite((x, y) => {
   return (Math.floor(x / 4) + Math.floor(y / 4)) % 2 === 0 ? "#F4EDD2" : "#D9CBA0";
 });
 
+// --- 爆弾：ブロックを壊すときに置く。丸い本体に、チーム色の帯と導火線 -------------
+function bomb(team: TeamId): string {
+  const t = TEAM[team];
+  return sprite((x, y) => {
+    const dx = x - 7.5;
+    const dy = y - 9;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    // 導火線（右上へ曲がる）と口金
+    if ((x === 10 && y === 2) || (x === 11 && y === 1) || (x === 9 && y === 3)) return "#8A6A3A";
+    if (y >= 3 && y <= 4 && x >= 6 && x <= 9) return y === 3 ? "#B9C3D1" : "#727E92";
+    if (d > 6.2) return null;
+    if (d > 5.4) return "#101216";                        // 輪郭
+    if (dx > -6 && dy > -1 && dy < 1.5) return t.main;    // チーム色の帯
+    if (dx < -1 && dy < -2 && d < 4.2 && d > 2.6) return "#6B7385"; // てかり
+    if (dx < -2 && dy < -3) return "#4A5060";
+    return "#24262E";
+  });
+}
+
+// --- 火花：導火線の先で点滅させる -------------------------------------------
+const spark = sprite((x, y) => {
+  const dx = Math.abs(x - 7.5);
+  const dy = Math.abs(y - 7.5);
+  if (dx < 1 && dy < 1) return "#FFFFFF";
+  if ((dx < 1 && dy < 4) || (dy < 1 && dx < 4)) return "#FFE066";
+  if (Math.abs(dx - dy) < 1 && dx < 3) return "#FF9A2E";
+  return null;
+});
+
+// --- 爆発：ぎざぎざの火の玉（白→黄→橙→赤） -----------------------------------
+const blast = sprite((x, y) => {
+  const dx = x - 7.5;
+  const dy = y - 7.5;
+  const d = Math.sqrt(dx * dx + dy * dy);
+  const edge = 6.4 + 1.3 * Math.sin(Math.atan2(dy, dx) * 7); // 角度で半径を揺らしてぎざぎざに
+  if (d > edge) return null;
+  const r = d / edge;
+  if (r < 0.3) return "#FFFFFF";
+  if (r < 0.55) return "#FFE066";
+  if (r < 0.8) return "#FF9A2E";
+  return "#E0452B";
+});
+
 export const SPRITES = {
+  bomb: { A: bomb("A"), B: bomb("B") },
+  spark,
+  blast,
   grass,
   brick,
   hard,

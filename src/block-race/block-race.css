@@ -130,23 +130,64 @@
   background: var(--tc); font-family: ui-monospace, Menlo, monospace; letter-spacing: .05em;
 }
 
-/* 破片の演出 */
+/* 爆弾：落ちてきて、導火線の火花が点滅しながら膨らむ */
+.br-bomb {
+  position: absolute; z-index: 4; pointer-events: none;
+  background-size: 100% 100%; image-rendering: pixelated;
+  animation: br-bomb-drop 200ms cubic-bezier(.5,0,.8,.6), br-bomb-tick 560ms ease-in 200ms forwards;
+}
+.br-spark {
+  position: absolute; right: -14%; top: -20%; width: 50%; height: 50%;
+  background-size: 100% 100%; image-rendering: pixelated;
+  animation: br-spark 90ms steps(2) infinite;
+}
+@keyframes br-bomb-drop { from { transform: translateY(-120%) scale(.8); opacity: 0; } }
+@keyframes br-bomb-tick {
+  0%, 30%, 60% { transform: scale(1); filter: none; }
+  15%, 45% { transform: scale(1.12, .9); }
+  80% { transform: scale(1.18); filter: brightness(1.6); }
+  100% { transform: scale(1.3); filter: brightness(3); }
+}
+@keyframes br-spark { 50% { opacity: .2; transform: scale(.6) rotate(45deg); } }
+
+/* 爆発：火の玉・衝撃の輪・破片・ポイント */
 .br-fx { position: absolute; pointer-events: none; z-index: 4; }
+.br-blast {
+  position: absolute; inset: -60%; background-size: 100% 100%; image-rendering: pixelated;
+  animation: br-blast 520ms cubic-bezier(.1,.8,.3,1) forwards;
+}
+.br-ring {
+  position: absolute; inset: 0; border: 3px solid #FFE066; border-radius: 50%;
+  animation: br-ring 480ms ease-out forwards;
+}
 .br-fx i {
   position: absolute; left: 50%; top: 50%; width: 22%; height: 22%; margin: -11% 0 0 -11%;
   background: #B4532A; box-shadow: 1px 1px 0 #7E3517;
-  animation: br-debris 640ms cubic-bezier(.2,.7,.4,1) forwards;
+  animation: br-debris 700ms cubic-bezier(.2,.7,.4,1) forwards;
 }
+.br-fx.is-hard i { background: #8E9AAD; box-shadow: 1px 1px 0 #3E4654; }
 .br-fx b {
-  position: absolute; left: 50%; top: 0; transform: translate(-50%, 0);
+  position: absolute; left: 50%; top: 0; transform: translate(-50%, 0); z-index: 1;
   font: 800 13px/1 ui-monospace, Menlo, monospace; color: #fff;
   text-shadow: 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000;
-  animation: br-float 850ms ease-out forwards;
+  animation: br-float 900ms ease-out forwards;
 }
+.br-board.is-shaking { animation: br-shake 260ms linear; }
+@keyframes br-blast {
+  0% { transform: scale(.25) rotate(0deg); opacity: 1; }
+  55% { transform: scale(1) rotate(12deg); opacity: 1; }
+  100% { transform: scale(1.15) rotate(18deg); opacity: 0; }
+}
+@keyframes br-ring { from { transform: scale(.4); opacity: 1; } to { transform: scale(2.6); opacity: 0; border-width: 1px; } }
 @keyframes br-debris {
-  to { transform: translate(calc(var(--dx) * 140%), calc(var(--dy) * 140% + 60%)) rotate(200deg); opacity: 0; }
+  to { transform: translate(calc(var(--dx) * 170%), calc(var(--dy) * 170% + 60%)) rotate(220deg); opacity: 0; }
 }
-@keyframes br-float { to { transform: translate(-50%, -160%); opacity: 0; } }
+@keyframes br-float { to { transform: translate(-50%, -170%); opacity: 0; } }
+@keyframes br-shake {
+  25% { transform: translate(-3px, 2px); }
+  50% { transform: translate(3px, -2px); }
+  75% { transform: translate(-2px, -1px); }
+}
 
 /* ---- 選んだマス ---- */
 .br-panel { min-height: 64px; font-size: 14px; }
@@ -222,5 +263,6 @@
 .br-toast.is-on { opacity: 1; transform: translate(-50%, 0); }
 
 @media (prefers-reduced-motion: reduce) {
-  .br-cell.is-breakable::after, .br-cell.just-opened, .br-fx, .br-win-card { animation: none !important; }
+  .br-cell.is-breakable::after, .br-cell.just-opened, .br-fx, .br-fx *, .br-board.is-shaking, .br-win-card { animation: none !important; }
+  .br-fx { display: none; }
 }

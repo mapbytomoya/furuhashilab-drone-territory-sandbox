@@ -302,22 +302,55 @@ function toast(msg: string): void {
   toastTimer = window.setTimeout(() => el.classList.remove("is-on"), 2200);
 }
 
-/** ブロックが砕ける演出：破片が飛び、減ったポイントが浮かぶ */
-function burst(k: CellKey, cost: number, team: TeamId): void {
+// 爆弾の導火線が燃える時間（ミリ秒）。動きを減らす設定の端末では待たずにすぐ壊す。
+const FUSE_MS = 560;
+let bombing = false; // 爆弾を置いてから爆発するまでは、次の操作を受け付けない
+
+function reducedMotion(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/** マスの上に重ねる演出用の箱を作る（盤面の描き直しで消えないよう、盤面の外側の wrap に置く） */
+function overlayAt(k: CellKey, className: string): HTMLElement | null {
   const cell = root?.querySelector(`.br-cell[data-key="${k}"]`) as HTMLElement | null;
   const wrap = root?.querySelector(".br-board-wrap") as HTMLElement | null;
-  if (!cell || !wrap) return;
-  cell.classList.add("just-opened");
-  const fx = document.createElement("div");
-  fx.className = `br-fx br-team-${team}`;
-  fx.style.left = `${cell.offsetLeft}px`;
-  fx.style.top = `${cell.offsetTop}px`;
-  fx.style.width = `${cell.offsetWidth}px`;
-  fx.style.height = `${cell.offsetHeight}px`;
-  const dirs = [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1.3], [1.3, 0], [0, 1.3], [-1.3, 0]];
-  fx.innerHTML = dirs.map(([dx, dy]) => `<i style="--dx:${dx};--dy:${dy}"></i>`).join("") + `<b>−${cost}</b>`;
-  wrap.append(fx);
-  window.setTimeout(() => fx.remove(), 900);
+  if (!cell || !wrap) return null;
+  const el = document.createElement("div");
+  el.className = className;
+  el.style.left = `${cell.offsetLeft}px`;
+  el.style.top = `${cell.offsetTop}px`;
+  el.style.width = `${cell.offsetWidth}px`;
+  el.style.height = `${cell.offsetHeight}px`;
+  wrap.append(el);
+  return el;
+}
+
+/** 爆弾を置く：上から落ちてきて、導火線の火花が点滅する */
+function placeBomb(k: CellKey, team: TeamId): HTMLElement | null {
+  const el = overlayAt(k, "br-bomb");
+  if (!el) return null;
+  el.style.backgroundImage = SPRITES.bomb[team];
+  el.innerHTML = `<i class="br-spark" style="background-image:${SPRITES.spark}"></i>`;
+  return el;
+}
+
+/** 爆発：火の玉が広がり、衝撃の輪と破片が飛び、盤面が揺れる。減ったポイントが浮かぶ */
+function explode(k: CellKey, cost: number, team: TeamId, tile: Tile["kind"]): void {
+  const cell = root?.querySelector(`.br-cell[data-key="${k}"]`) as HTMLElement | null;
+  cell?.classList.add("just-opened");
+  const fx = overlayAt(k, `br-fx br-team-${team}${tile === "hard" ? " is-hard" : ""}`);
+  if (!fx) return;
+  const dirs = [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1.4], [1.4, 0], [0, 1.4], [-1.4, 0]];
+  fx.innerHTML =
+    `<span class="br-ring"></span>` +
+    `<span class="br-blast" style="background-image:${SPRITES.blast}"></span>` +
+    dirs.map(([dx, dy]) => `<i style="--dx:${dx};--dy:${dy}"></i>`).join("") +
+    `<b>−${cost}</b>`;
+  const board = root?.querySelector(".br-board") as HTMLElement | null;
+  board?.classList.remove("is-shaking");
+  void board?.offsetWidth; // 連続で壊したときも揺れをやり直す
+  board?.classList.add("is-shaking");
+  window.setTimeout(() => fx.remove(), 950);
 }
 
 function showWin(cur: RunView): void {
@@ -346,18 +379,32 @@ function showWin(cur: RunView): void {
 // 操作
 
 function tryBreak(k: CellKey): void {
+  if (bombing) return;
   const cur = view.current;
   const check = checkBreak(cur.stage, cfg, cur.state, ui.team, k);
   if (!check.ok) {
     toast(BREAK_FAIL_TEXT[check.reason!]);
     return;
   }
+  const team = ui.team;
+  const player = ui.player[team];
+  const tile = tileAt(cur.stage, k)!.kind;
   const wasWinner = cur.state.winner;
-  store.addBreak(ui.player[ui.team], ui.team, k);
-  ui.selected = null;
-  render();
-  burst(k, check.cost, ui.team);
-  if (!wasWinner && view.current.state.winner) window.setTimeout(() => showWin(view.current), 650);
+  const fuse = reducedMotion() ? 0 : FUSE_MS;
+
+  // 爆弾を置いて、導火線が燃え尽きたら壊す（保存と描き直しは爆発の瞬間に行う）
+  bombing = true;
+  const bombEl = fuse > 0 ? placeBomb(k, team) : null;
+  window.setTimeout(() => {
+    bombEl?.remove();
+    bombing = false;
+    if (!root) return; // 待っている間に画面を離れた
+    store.addBreak(player, team, k);
+    ui.selected = null;
+    render();
+    explode(k, check.cost, team, tile);
+    if (!wasWinner && view.current.state.winner) window.setTimeout(() => showWin(view.current), 750);
+  }, fuse);
 }
 
 async function importFile(file: File): Promise<void> {
@@ -468,6 +515,7 @@ export function mount(parent: HTMLElement, _ctx: RouterContext): void {
 
 export function unmount(): void {
   window.clearTimeout(toastTimer);
+  bombing = false;
   root?.remove();
   root = null;
 }
