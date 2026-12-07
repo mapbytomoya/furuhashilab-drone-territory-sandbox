@@ -416,6 +416,18 @@ describe("画面（#/block-race-strategy）", () => {
     expect(document.querySelector(".brs-demo")).not.toBeNull();
   });
 
+  it("時間を進めた後にリセットしても、次のステージは今から始まり飛行が数えられる", () => {
+    const st = new StrategyStore(localStorage, STRATEGY_CONFIG);
+    st.skipTime(24 * 6);
+    st.addDemoFlight("a1", 10);
+    st.wipe();
+    const run = st.currentRun();
+    expect(Math.abs(Date.parse(run.started_at) - Date.now())).toBeLessThan(60_000);
+    st.addDemoFlight("a1", 30);
+    const d = st.load();
+    expect(buildStrategySession(d, st.peekNow(d)).current.boards.A.state.earned).toBe(30);
+  });
+
   it("時間を進めた後のデモ飛行も、1日の上限で削られずにポイントが入る", () => {
     const st = new StrategyStore(localStorage, STRATEGY_CONFIG);
     for (let i = 0; i < 5; i++) st.addDemoFlight("a1", 30);

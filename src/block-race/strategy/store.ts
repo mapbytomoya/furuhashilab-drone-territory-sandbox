@@ -221,6 +221,8 @@ export class StrategyStore {
   /** 戦略版のデモデータだけを消す（従来版・陣取りのデータは消さない） */
   wipe(): void {
     this.storage.removeItem(STRATEGY_STORAGE_KEY);
+    // デモで進めた時刻を覚えたままだと、次のステージが未来から始まり、飛行が数えられなくなる
+    this.lastMs = 0;
   }
 }
 

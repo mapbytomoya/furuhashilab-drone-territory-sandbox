@@ -50,3 +50,6 @@ git -C "$tmp" -c user.name="$(git log -1 --format=%an)" -c user.email="$(git log
 git -C "$tmp" push -q -f "$url" gh-pages:gh-pages
 
 echo "公開しました（数分で反映）：https://$owner.github.io/$repo/#/block-race"
+if [ -f src/ui/screens/block-race-strategy.ts ]; then
+  echo "戦略版：https://$owner.github.io/$repo/#/block-race-strategy"
+fi

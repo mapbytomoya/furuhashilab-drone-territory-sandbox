@@ -223,3 +223,57 @@
   .brs-goal-body .brs-goal-hint { display: none; }
   .brs-goal-body .brs-goal-actions { grid-column: 2; grid-row: 1 / span 2; margin-top: 0; flex-wrap: nowrap; }
 }
+
+/* ---- スマホの横画面（高さが低い）：盤面を左、チームの情報を右に並べ、盤面を画面の高さに収める ----
+   幅が広い横向きのスマホ（900px 以上）でも PC の2列ではなく、タブで1チームずつ大きく出す */
+@media (orientation: landscape) and (max-height: 520px) {
+  .brs-screen { display: flex; flex-direction: column; max-width: none; padding: 0 calc(12px + env(safe-area-inset-right)) 24px calc(12px + env(safe-area-inset-left)); }
+  .brs-screen > * { flex-shrink: 0; }
+  /* 盤面を先に見せる：上部（ステージの説明）は盤面の下へ */
+  .brs-sticky { order: 0; display: flex; align-items: center; gap: 10px; padding: 4px 0; }
+  .brs-arena { order: 1; }
+  .brs-top { order: 2; }
+  .brs-bottom { order: 3; }
+  .brs-sticky .br-header { flex: 0 0 auto; padding: calc(2px + env(safe-area-inset-top)) 0 2px; gap: 6px; }
+  .brs-sticky .br-title { font-size: 14px; text-align: left; }
+  .brs-sticky .br-title .br-badge, .brs-sticky .br-stage { display: none; }
+  .brs-sticky .br-howto { min-height: 32px; padding: 0 10px; font-size: 12px; }
+  .brs-sticky .br-back { min-height: 32px; }
+  .brs-tabs { display: grid; flex: 1; }
+  .brs-tab { grid-template-columns: auto auto 1fr; align-items: center; gap: 0 8px; padding: 3px 8px; }
+  .brs-tab-total b { font-size: 18px; }
+  .brs-tab-sub { grid-column: auto; text-align: right; }
+  .brs-mini { display: none; }
+
+  .brs-arena { display: block; margin-top: 4px; }
+  .brs-arena[data-view="A"] .brs-col-B, .brs-arena[data-view="B"] .brs-col-A { display: none; }
+  .brs-col {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; align-items: start; padding: 8px;
+  }
+  .brs-col > * { grid-column: 2; }
+  /* 盤面：上の帯（約48px）と余白を引いた高さに合わせる */
+  .brs-col > .brs-board-box { grid-column: 1; grid-row: 1 / span 5; margin-top: 0; }
+  .brs-board-box .br-board { width: min(calc(100dvh - 76px), 58vw); }
+  .brs-stats { grid-template-columns: 1fr; margin-top: 0; }
+  .brs-scores { grid-template-columns: 1fr 1fr 1.3fr; grid-template-rows: auto; }
+  .brs-sc.is-total { grid-column: auto; flex-direction: column; gap: 0; }
+  .brs-sc b { font-size: 18px; }
+  .brs-sc.is-total b { font-size: 22px; }
+  .brs-goal { margin-top: 0; }
+  .brs-goal-body .brs-goal-hint { display: none; }
+  .brs-actions, .brs-viewonly { margin-top: 0; }
+  .brs-actions .br-bomb-btn { min-height: 52px; }
+
+  .brs-top { margin-top: 10px; }
+  .brs-top-rules .brs-rule-extra { display: inline; }
+  .brs-bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
+  .brs-bottom .br-records { grid-column: 1 / -1; grid-row: 2; }
+  .brs-people-results { grid-template-columns: 1fr 1fr; }
+}
+/* 小さい横画面（iPhone SE など）：上の帯を1行に収める（タイトルと予算の文字を省き、合計点だけ） */
+@media (orientation: landscape) and (max-height: 520px) and (max-width: 760px) {
+  .brs-sticky .br-title { display: none; }
+  .brs-tab-sub { display: none; }
+  .brs-tab { grid-template-columns: auto 1fr; }
+  .brs-tab-total { text-align: right; }
+}
