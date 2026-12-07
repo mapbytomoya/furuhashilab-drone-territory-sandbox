@@ -44,7 +44,8 @@ rm -f "$tmp/.gitkeep"
 touch "$tmp/.nojekyll"
 git -C "$tmp" init -q -b gh-pages
 git -C "$tmp" add -A
-git -C "$tmp" -c user.name="$(git config user.name)" -c user.email="$(git config user.email)" \
+# 名前とメールは、公開するコミットの作者と同じにする
+git -C "$tmp" -c user.name="$(git log -1 --format=%an)" -c user.email="$(git log -1 --format=%ae)" \
   commit -q -m "Block Race デモ公開（$branch @ $rev）"
 git -C "$tmp" push -q -f "$url" gh-pages:gh-pages
 
