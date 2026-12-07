@@ -15,25 +15,25 @@ import "./block-race-intro.css";
 /** 「遊び方」を一度見たか。ゲームのデータとは別の、表示のための印 */
 export const INTRO_SEEN_KEY = "drone-territory-block-race-intro-v1";
 
-export function introSeen(): boolean {
+export function introSeen(seenKey = INTRO_SEEN_KEY): boolean {
   try {
-    return localStorage.getItem(INTRO_SEEN_KEY) === "1";
+    return localStorage.getItem(seenKey) === "1";
   } catch {
     return false;
   }
 }
 
-export function markIntroSeen(): void {
+export function markIntroSeen(seenKey = INTRO_SEEN_KEY): void {
   try {
-    localStorage.setItem(INTRO_SEEN_KEY, "1");
+    localStorage.setItem(seenKey, "1");
   } catch {
     /* 保存できなくても遊べる */
   }
 }
 
-export function resetIntroSeen(): void {
+export function resetIntroSeen(seenKey = INTRO_SEEN_KEY): void {
   try {
-    localStorage.removeItem(INTRO_SEEN_KEY);
+    localStorage.removeItem(seenKey);
   } catch {
     /* 何もしない */
   }
@@ -54,9 +54,9 @@ const TILE: Record<string, string> = {
   G: SPRITES.goal,
 };
 
-type Sprite = { r: number; c: number; img: string; cls: string; html?: string };
+export type Sprite = { r: number; c: number; img: string; cls: string; html?: string };
 
-function scene(map: string[], sprites: Sprite[], extraClass: string): string {
+export function scene(map: string[], sprites: Sprite[], extraClass: string): string {
   const rows = map.length;
   const cols = map[0].length;
   const tiles = map.join("").split("").map((ch) => `<i style="background-image:${TILE[ch]}"></i>`).join("");
@@ -66,7 +66,7 @@ function scene(map: string[], sprites: Sprite[], extraClass: string): string {
   return `<div class="bri-scene ${extraClass}" style="grid-template-columns:repeat(${cols},1fr);aspect-ratio:${cols}/${rows}" aria-hidden="true">${tiles}${over}</div>`;
 }
 
-type Page = { title: string; body: string; scene: string };
+export type Page = { title: string; body: string; scene: string };
 
 export function introPages(cfg: BlockRaceConfig = BLOCK_RACE_CONFIG): Page[] {
   const n = (v: number) => `<b class="num">${v}</b>`;
@@ -178,18 +178,26 @@ export function showLoading(parent: HTMLElement, ms: number, onDone: () => void)
 // ---------------------------------------------------------------------------
 // 遊び方
 
-/** 遊び方のカードを開く。閉じたら onClose */
-export function openIntro(parent: HTMLElement, onClose: () => void, cfg: BlockRaceConfig = BLOCK_RACE_CONFIG): HTMLElement {
-  const pages = introPages(cfg);
+/**
+ * 遊び方のカードを開く。閉じたら onClose。
+ * opts.pages・opts.seenKey で、別のモード（戦略版）のページと「見た」印を使える
+ */
+export function openIntro(
+  parent: HTMLElement,
+  onClose: () => void,
+  cfg: BlockRaceConfig = BLOCK_RACE_CONFIG,
+  opts: { pages?: Page[]; seenKey?: string; label?: string } = {},
+): HTMLElement {
+  const pages = opts.pages ?? introPages(cfg);
   let i = 0;
   const el = document.createElement("div");
   el.className = "bri-intro";
   el.setAttribute("role", "dialog");
-  el.setAttribute("aria-label", "Block Race の遊び方");
+  el.setAttribute("aria-label", opts.label ?? "Block Race の遊び方");
   parent.append(el);
 
   const close = () => {
-    markIntroSeen();
+    markIntroSeen(opts.seenKey);
     el.remove();
     onClose();
   };

@@ -51,8 +51,11 @@ const LEGEND: Record<string, Tile> = {
   _: { kind: "grass" },
 };
 
-/** 文字の地図から Stage を作る。空白は読み飛ばす（見やすく1文字ずつ空けて書けるように）。 */
-export function parseStage(id: string, name: string, map: string[]): Stage {
+/**
+ * 文字の地図から Stage を作る。空白は読み飛ばす（見やすく1文字ずつ空けて書けるように）。
+ * required：必ずある基地（省略時は A・B 両方）。
+ */
+export function parseStage(id: string, name: string, map: string[], required: TeamId[] = ["A", "B"]): Stage {
   const rowsText = map.map((line) => line.replace(/\s+/g, ""));
   const rows = rowsText.length;
   const cols = rowsText[0]?.length ?? 0;
@@ -79,7 +82,8 @@ export function parseStage(id: string, name: string, map: string[]): Stage {
     tiles.push(row);
   });
 
-  if (!bases.A || !bases.B) throw new Error(`ステージ ${id}: 基地 A・B の両方が必要です`);
+  // 共通盤面（従来）は A・B 両方、チームごとの盤面（戦略版）は自チームの基地だけが必要
+  for (const t of required) if (!bases[t]) throw new Error(`ステージ ${id}: 基地 ${t} がありません`);
   if (!goal) throw new Error(`ステージ ${id}: ゴールがありません`);
   return { id, name, rows, cols, tiles, bases: bases as Record<TeamId, CellKey>, goal };
 }

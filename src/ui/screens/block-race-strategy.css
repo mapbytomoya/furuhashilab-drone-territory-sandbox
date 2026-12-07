@@ -1,0 +1,58 @@
+/* Block Race 戦略版で足した表示だけ。
+   盤面・ドット絵・爆発・カード・ボタンなどは従来版の block-race.css をそのまま使う（見た目は変えない）。
+   色・文字は tokens.css の変数と、従来版と同じチーム色だけを使う。 */
+
+/* ステージの残り時間・結果 */
+.brs-stagebar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  margin: 0 0 10px; padding: 8px 10px; border-radius: var(--radius-control);
+  background: var(--surface); box-shadow: 0 1px 0 var(--line);
+  font-size: var(--size-caption);
+}
+.brs-stagebar.is-final { border: 2px solid var(--text); }
+.brs-demo {
+  font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 4px;
+  background: var(--surface-2); color: var(--text-sub);
+}
+
+/* チームのカードに足した行 */
+.brs-cap { margin: 0 0 3px; font-size: 11px; color: var(--text-sub); }
+.brs-cap b { color: var(--text); }
+.brs-warn { color: var(--team-b); font-weight: 700; }
+.brs-scores {
+  display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 6px; padding-top: 6px;
+  border-top: 1px dashed var(--line); font-size: 11px; color: var(--text-sub);
+}
+.brs-scores b { color: var(--text); font-size: 13px; }
+.brs-scores small { margin-left: 2px; font-size: 10px; }
+.brs-total { width: 100%; }
+.brs-total b { font-size: 16px; color: var(--tc); }
+
+/* 盤面の見出し */
+.brs-board-title {
+  display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px;
+  font-weight: 800; color: var(--tc); font-size: 13px;
+}
+.brs-board-title small { font-weight: 500; color: var(--text-sub); font-size: 11px; }
+
+/* 相手の盤面：スマホではボタンで開く。タップしても何も起きない */
+.brs-rival-toggle { width: 100%; margin-top: 10px; }
+.brs-rival-wrap { display: none; position: relative; margin-top: 14px; }
+.brs-boards.is-rival-open .brs-rival-wrap { display: block; }
+.brs-rival-board { pointer-events: none; }
+.brs-rival-board .br-cell { display: block; }
+.brs-layer { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+.brs-layer > * { position: absolute; }
+
+/* 結果の表 */
+.brs-result-table { margin: 10px 0; }
+.brs-result-table small { color: var(--text-sub); font-size: 10px; }
+
+/* PC：両チームの盤面を左右に並べる（Team A が左、Team B が右） */
+@media (min-width: 900px) {
+  .brs-screen { max-width: 1040px; }
+  .brs-rival-toggle { display: none; }
+  .brs-boards { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+  .brs-boards .brs-rival-wrap { display: block; margin-top: 10px; }
+  .brs-boards[data-active="B"] .br-board-wrap { order: 2; }
+}

@@ -19,6 +19,7 @@ import * as statsMe from "./screens/stats-me";
 import * as statsTeam from "./screens/stats-team";
 import * as statsHistory from "./screens/stats-history";
 import * as blockRace from "./screens/block-race";
+import * as blockRaceStrategy from "./screens/block-race-strategy";
 
 export type { ScreenId } from "./router-core";
 
@@ -47,6 +48,7 @@ const SCREENS: Record<ScreenId, ScreenModule> = {
   "stats-team": statsTeam,
   "stats-history": statsHistory,
   "block-race": blockRace,
+  "block-race-strategy": blockRaceStrategy,
 };
 
 /** ルーターを起動して最初の画面を描く。 */
