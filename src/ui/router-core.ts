@@ -11,7 +11,9 @@ export type ScreenId =
   | "howto"
   | "stats-me"
   | "stats-team"
-  | "stats-history";
+  | "stats-history"
+  // 実験モード（experiment/block-race）。既存の陣取りとは独立した画面。
+  | "block-race";
 
 export const SCREEN_IDS: ScreenId[] = [
   "intro",
@@ -24,6 +26,7 @@ export const SCREEN_IDS: ScreenId[] = [
   "stats-me",
   "stats-team",
   "stats-history",
+  "block-race",
 ];
 
 /**

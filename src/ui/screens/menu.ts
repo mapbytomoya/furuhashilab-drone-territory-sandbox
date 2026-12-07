@@ -59,6 +59,11 @@ export async function mount(parent: HTMLElement, ctx: RouterContext): Promise<vo
         </button>
       </div>
       <div class="menu-section">
+        <button class="menu-nav-item block-race-entry">
+          <span>Block Race（実験版）を試す</span><span class="menu-nav-chevron" aria-hidden="true">›</span>
+        </button>
+      </div>
+      <div class="menu-section">
         <div class="menu-section-title">DJI ログの場所</div>
         <p class="how-to-play">ブラウズ → この iPhone 内 → DJI Fly → FlightRecords</p>
       </div>
@@ -74,6 +79,9 @@ export async function mount(parent: HTMLElement, ctx: RouterContext): Promise<vo
   // 遊び方：独立した画面（#/howto）を開く。もとはここに地の文とルール表があったが、
   // 二重だったので howto 画面にまとめ、メニューからはその入口だけを置く。
   root.querySelector(".howto-entry")!.addEventListener("click", () => ctx.navigate("howto"));
+
+  // 実験モード：Block Race（陣取りとは別のゲーム方式の試作。データも別に保存する）。
+  root.querySelector(".block-race-entry")!.addEventListener("click", () => ctx.navigate("block-race"));
 
   // 名前を変える：name 画面を変更用（?edit）で開く。チームは変えられない。
   root.querySelector(".name-edit-btn")?.addEventListener("click", () => ctx.navigate("name", "edit"));
