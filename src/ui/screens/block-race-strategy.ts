@@ -12,7 +12,7 @@
 import type { RouterContext } from "../router";
 import { TEAM_IDS } from "../../block-race/config";
 import type { Player, TeamId } from "../../block-race/config";
-import { BREAK_FAIL_TEXT, blastPath, breakableCells, checkBreak, reachableRegion } from "../../block-race/engine";
+import { BREAK_FAIL_TEXT, blastPath, breakableCells, checkBreak, hasReachedGoal, reachableRegion } from "../../block-race/engine";
 import type { PlayerStats } from "../../block-race/engine";
 import { currentMultiplier, minutesForPoints } from "../../block-race/points";
 import { SPRITES } from "../../block-race/sprites";
@@ -21,7 +21,7 @@ import type { CellKey, Tile } from "../../block-race/stage";
 import { bombGoalCost } from "../../block-race/strategy/balance";
 import { STRATEGY_CONFIG } from "../../block-race/strategy/config";
 import type { StrategyConfig } from "../../block-race/strategy/config";
-import { STRATEGY_FAIL_TEXT, asRaceState, checkStrategyBomb, destructionTarget } from "../../block-race/strategy/engine";
+import { STRATEGY_FAIL_TEXT, asRaceState, checkStrategyBomb, destructionScore, destructionTarget } from "../../block-race/strategy/engine";
 import type { StrategyFailReason } from "../../block-race/strategy/engine";
 import type { BoardView, StrategyRunView, StrategySession } from "../../block-race/strategy/session";
 import { buildStrategySession } from "../../block-race/strategy/session";
@@ -416,12 +416,103 @@ function renderBoard(t: TeamId): string {
     : isEnded ? `<div class="br-board-banner br-team-${t}">期間終了</div>` : "";
   return `
     <div class="brs-board-box">
-      <div class="br-board${mine ? "" : " is-view"}" style="grid-template-columns:repeat(${b.stage.cols},1fr)" aria-label="${TEAM_LABEL[t]} 専用の盤面${mine ? "" : "（見るだけ）"}">${cells}<div class="br-layer">${droneEl}</div></div>
+      <div class="brs-board-frame">
+        <div class="br-board${mine ? "" : " is-view"}" style="grid-template-columns:repeat(${b.stage.cols},1fr)" aria-label="${TEAM_LABEL[t]} 専用の盤面${mine ? "" : "（見るだけ）"}">${cells}<div class="br-layer">${droneEl}</div></div>
+        ${renderAsk(t)}
+      </div>
       ${banner}
     </div>`;
 }
 
-/** 操作中のチームの盤面の下：爆弾ボタンと選んだマスの説明 */
+/** 爆弾を置けない理由（ポップアップに出す） */
+function bombFailText(t: TeamId, reason: StrategyFailReason, shortfall: number): string {
+  const b = board(t);
+  if (reason === "no_target") return b.state.goalAt ? failText("game_over") : "ドローンの上下左右に壊せるブロックがありません";
+  if (reason === "game_over" && !b.state.goalAt) return failText("stage_over");
+  const extra = reason === "insufficient_points" ? `（あと ${shortfall}pt ≈ 約${minutesForPoints(shortfall, multOf(t))}分の飛行）` : "";
+  return `${failText(reason)}${extra}`;
+}
+
+/** 爆弾の確認を出すマス：選んだブロックの隣にドローンがいるとき（ドローンのマスを選んだときはそこ） */
+function askCell(t: TeamId): CellKey | null {
+  if (ui.team !== t || !ui.selected || ended(t)) return null;
+  const b = board(t);
+  const k = ui.selected;
+  const at = droneAt(t);
+  if (k === at) return k;
+  const tile = tileAt(b.stage, k);
+  if (!tile || (tile.kind !== "brick" && tile.kind !== "hard") || b.state.opened[k]) return null;
+  return neighbors4(b.stage, k).includes(at) ? k : null;
+}
+
+/** そのブロックを壊したら、ゴールへの道が開くか */
+function opensGoal(t: TeamId, keys: CellKey[]): boolean {
+  const b = board(t);
+  const opened = { ...b.state.opened };
+  for (const k of keys) opened[k] = { team: t, player_id: "", at: "" } as (typeof opened)[string];
+  return hasReachedGoal(b.stage, reachableRegion(b.stage, rules(), opened, t));
+}
+
+/**
+ * 爆弾を置く前の確認（盤面の上に、選んだブロックのそばに出す）。
+ * 置いたら何ポイント使うか、その分 Destruction（と今ゴールした場合の TOTAL）が何点増えるかを見せる。
+ */
+function renderAsk(t: TeamId): string {
+  const k = askCell(t);
+  if (!k) return "";
+  const b = board(t);
+  const s = b.state;
+  const r = rules();
+  const bomb = checkStrategyBomb(s, r, false, droneAt(t));
+  // 盤面の上の位置：左右の端では端にそろえ、上半分ならマスの下、下半分ならマスの上に出す
+  const [row, col] = parseKey(k);
+  const { rows, cols } = b.stage;
+  const x = col < cols / 3 ? `left:${(col / cols) * 100}%`
+    : col >= (cols * 2) / 3 ? `right:${((cols - col - 1) / cols) * 100}%`
+    : `left:${((col + 0.5) / cols) * 100}%;--ask-x:-50%`;
+  const y = row < rows / 2 ? `top:calc(${((row + 1) / rows) * 100}% + 4px)` : `bottom:calc(${((rows - row) / rows) * 100}% + 4px)`;
+  const icon = `<span class="brs-ask-icon" style="background-image:${SPRITES.bomb[t]}"></span>`;
+  if (!bomb.ok) {
+    return `
+      <div class="brs-ask is-ng" style="${x};${y}" role="dialog" aria-label="爆弾を置けません">
+        <div class="brs-ask-title">${icon}爆弾を置けません</div>
+        <p class="brs-ask-msg">${bombFailText(t, bomb.reason!, bomb.shortfall)}</p>
+        <div class="brs-ask-btns"><button class="br-btn brc-open">動作チェック</button><button class="br-btn brs-ask-no">閉じる</button></div>
+      </div>`;
+  }
+  const keys = bomb.targets.map((h) => h.key);
+  const count = (kind: string) => bomb.targets.filter((h) => tileAt(b.stage, h.key)!.kind === kind).length;
+  const what = [count("brick") ? `レンガ×${count("brick")}` : "", count("hard") ? `鉄板×${count("hard")}` : ""].filter(Boolean).join("・");
+  const extra = keys.length - (keys.includes(k) ? 1 : 0);
+  const short = bomb.hits.length - keys.length;
+  const d0 = destructionScore(r, s);
+  const d1 = destructionScore(r, { broken: s.broken + keys.length, breakable: s.breakable });
+  const gain = d1 - d0;
+  const total0 = b.score.totalIfNow;
+  const perPt = bomb.cost > 0 ? gain / bomb.cost : 0;
+  const flags: string[] = [];
+  if (!s.goalOpen && opensGoal(t, keys)) flags.push(`<p class="brs-ask-flag is-goal">ゴールへの道が開く！</p>`);
+  else if (!s.goalOpen && keys.some((h) => b.route.blocks.includes(h))) flags.push(`<p class="brs-ask-flag">ゴールへの近道（白い点）のブロック</p>`);
+  if (short > 0) flags.push(`<p class="brs-ask-flag is-warn">ポイントが足りず、${short}個は壊れずに残る</p>`);
+  return `
+    <div class="brs-ask" style="${x};${y}" role="dialog" aria-label="爆弾を置く前の確認">
+      <div class="brs-ask-title">${icon}ここに爆弾を置く？</div>
+      <dl class="brs-ask-rows">
+        <dt>壊れる</dt><dd>${what}${extra ? `<small>（巻き添え ${extra}個を含む）</small>` : ""}</dd>
+        <dt>使う</dt><dd><b class="is-minus">−${bomb.cost}pt</b><small>使用 ${s.spent} → ${s.spent + bomb.cost} / ${s.cap}pt</small></dd>
+        <dt>得点</dt><dd><b class="is-plus">+${gain}点</b><small>Destruction ${d0} → ${d1}${gain === 0 && d0 >= r.score.destructionMax ? "（満点のため増えません）" : ""}</small></dd>
+      </dl>
+      <p class="brs-ask-sub">壊した数 ${s.broken} → ${s.broken + keys.length}個 ・1ptあたり +${perPt.toFixed(1)}点 ・今ゴールなら TOTAL ${total0} → ${total0 + gain}</p>
+      ${flags.join("")}
+      <div class="brs-ask-btns">
+        <button class="br-btn brs-ask-no">やめる</button>
+        <button class="br-btn brs-ask-ok br-team-${t}">置く <small>−${bomb.cost}pt</small></button>
+      </div>
+      <p class="brs-ask-note">同じブロックをもう一度タップしても置けます</p>
+    </div>`;
+}
+
+/** 操作中のチームの盤面の下：選んだマスの説明（爆弾は盤面の上の確認から置く） */
 function renderActions(t: TeamId): string {
   const b = board(t);
   const r = rules();
@@ -430,49 +521,23 @@ function renderActions(t: TeamId): string {
       ? `<p class="brs-viewonly">この盤面は見るだけです。操作するには「この盤面を操作する」か、下で ${TEAM_LABEL[t]} の人を選んでください。</p>`
       : `<p class="brs-viewonly">相手チームの盤面は見るだけです（あなたの自陣は ${TEAM_LABEL[ui.home!]}）。</p>`;
   }
-  const at = droneAt(t);
-  const bomb = checkStrategyBomb(b.state, r, ended(t), at);
-  const who = esc(nameOf(ui.player[t]));
-  let bombHtml: string;
-  if (bomb.ok) {
-    const parts = bomb.targets.map((h) => (tileAt(b.stage, h.key)!.kind === "hard" ? "鉄板" : "レンガ"));
-    const count = (w: string) => parts.filter((p) => p === w).length;
-    const what = [count("レンガ") ? `レンガ×${count("レンガ")}` : "", count("鉄板") ? `鉄板×${count("鉄板")}` : ""].filter(Boolean).join("・");
-    const short = bomb.hits.length - bomb.targets.length;
-    bombHtml = `<button class="br-btn br-bomb-btn br-team-${t}">
-        <span class="br-bomb-icon" style="background-image:${SPRITES.bomb[t]}"></span>
-        ${who} が爆弾を置く<small>${what} を壊す（−${bomb.cost}pt → 使用 ${b.state.spent + bomb.cost}/${b.state.cap}pt）${short ? ` ・${short}個は残る` : ""}</small>
-      </button>`;
-  } else {
-    const extra = bomb.reason === "insufficient_points"
-      ? `（あと ${bomb.shortfall}pt ≈ 約${minutesForPoints(bomb.shortfall, multOf(t))}分の飛行）`
-      : "";
-    const msg = bomb.reason === "no_target"
-      ? b.state.goalAt ? failText("game_over") : "ドローンの上下左右に壊せるブロックがありません。光っているブロックをタップしてドローンを動かそう"
-      : bomb.reason === "game_over" && !b.state.goalAt
-        ? failText("stage_over")
-        : `${failText(bomb.reason!)}${extra}`;
-    bombHtml = `<button class="br-btn br-bomb-btn" disabled>
-        <span class="br-bomb-icon" style="background-image:${SPRITES.bomb[t]}"></span>爆弾を置けません<small>${msg}</small>
-      </button>
-      ${ended(t) ? "" : `<button class="brc-open-inline brc-open">爆弾が置けない？ 動作チェック</button>`}`;
-  }
-
   let info = "";
-  if (ui.selected) {
+  if (ui.selected && !askCell(t)) {
     const k = ui.selected;
     const tile = tileAt(b.stage, k)!;
     const o = b.state.opened[k];
     if (o) {
-      info = `<p class="brs-cellinfo"><b>${cellLabel(k)}</b>：開拓路（${esc(nameOf(o.player_id))}・${fmtDateJa(o.at)} ${fmtTimeJa(o.at)}）</p>`;
+      info = `<b>${cellLabel(k)}</b>：開拓路（${esc(nameOf(o.player_id))}・${fmtDateJa(o.at)} ${fmtTimeJa(o.at)}）`;
     } else {
       const isBlock = tile.kind === "brick" || tile.kind === "hard";
       const check = checkBreak(b.stage, r, { ...asRaceState(b.state, false), winner: null }, t, k);
       const note = !isBlock || check.ok || check.reason === "insufficient_points" ? "" : ` ・まだ壊せません：${BREAK_FAIL_TEXT[check.reason!]}`;
-      info = `<p class="brs-cellinfo"><b>${cellLabel(k)}</b>：${tileName(tile)}${isBlock ? ` ・${check.cost}pt` : ""}${note}</p>`;
+      info = `<b>${cellLabel(k)}</b>：${tileName(tile)}${isBlock ? ` ・${check.cost}pt` : ""}${note}`;
     }
+  } else if (!ended(t) && !ui.selected) {
+    info = "光っているブロックをタップすると、爆弾を置く前に「使うポイント」と「増える得点」が出ます。";
   }
-  return `<div class="brs-actions">${bombHtml}${info}</div>`;
+  return info ? `<div class="brs-actions"><p class="brs-cellinfo">${info}</p></div>` : "";
 }
 
 function renderColumn(t: TeamId): string {
@@ -526,7 +591,7 @@ function renderOperate(): string {
   } else {
     const bc = breakableCells(b.stage, r, asRaceState(b.state, false), t);
     if (bc.some((x) => x.affordable)) {
-      hint = `点線で光るブロックをタップ → ドローンが隣へ移動 → <b>同じブロックをもう一度タップ</b>（または「爆弾を置く」）で壊す（今使える ${b.state.spendable}pt）。`;
+      hint = `点線で光るブロックをタップ → ドローンが隣へ移動し、使うポイントと増える得点が出る → <b>置く</b>（同じブロックをもう一度タップでも OK）。今使える ${b.state.spendable}pt。`;
     } else if (bc.length > 0) {
       const cheapest = Math.min(...bc.map((x) => checkBreak(b.stage, r, { ...asRaceState(b.state, false), winner: null }, t, x.key).cost));
       const short = cheapest - b.state.points;
@@ -1071,14 +1136,15 @@ function onCellTap(k: CellKey): void {
     return;
   }
   const at = droneAt(team);
-  if (k === at) {
+  // 同じマスを2回タップ：確認が出ていれば、そのまま爆弾を置く
+  if (ui.selected === k && askCell(team) === k && (k === at || bombWouldBreak(team, k))) {
     placeBomb();
     return;
   }
-  // 同じブロックを2回タップ：ドローンがもう隣にいれば、そのまま爆弾を置く
-  // （スマホで盤面の下の爆弾ボタンまでスクロールしなくてよいように）
-  if (ui.selected === k && bombWouldBreak(team, k)) {
-    placeBomb();
+  if (k === at) {
+    // ドローンのマスをタップ：その場所に置いたときの確認を出す
+    ui.selected = k;
+    render();
     return;
   }
   const path = walkPath(team, at, k);
@@ -1091,24 +1157,16 @@ function onCellTap(k: CellKey): void {
   const c = checkBreak(b.stage, rules(), asRaceState(b.state, false), team, k);
   const spot = c.ok || c.reason === "insufficient_points" ? standingSpotFor(team, k) : null;
   if (spot && spot !== at) {
-    moveDrone(team, walkPath(team, at, spot) ?? [], () => armHint(team, k));
+    moveDrone(team, walkPath(team, at, spot) ?? []);
     return;
   }
   render();
-  armHint(team, k);
 }
 
 /** 今のドローンの場所に爆弾を置くと、ブロック k が壊れるか */
 function bombWouldBreak(team: TeamId, k: CellKey): boolean {
   const bomb = checkStrategyBomb(board(team).state, rules(), ended(team), droneAt(team));
   return bomb.ok && bomb.targets.some((h) => h.key === k);
-}
-
-/** ブロックを選んだあと：もう一度タップすれば爆弾を置けることを知らせる */
-function armHint(team: TeamId, k: CellKey): void {
-  if (ui.selected !== k || !bombWouldBreak(team, k)) return;
-  const bomb = checkStrategyBomb(board(team).state, rules(), ended(team), droneAt(team));
-  toast(`もう一度タップで爆弾（−${bomb.ok ? bomb.cost : 0}pt）。下の「爆弾を置く」でも OK`);
 }
 
 /** 欄を開く・閉じる。描き直さずにその場で切り替え、次に描き直しても同じ状態にする */
@@ -1144,7 +1202,7 @@ function onClick(ev: Event): void {
   if (el.dataset.view) { ui.view = el.dataset.view as TeamId; render(); return; }
   if (el.dataset.tab) { ui.tab = el.dataset.tab as RecordsTab; render(); return; }
   if (busy) {
-    if (el.matches(".br-bomb-btn") || el.dataset.key || el.dataset.goal || el.dataset.goalOk) toast("ドローンの移動中・爆発待ちです。少し待ってからもう一度");
+    if (el.matches(".brs-ask-ok") || el.dataset.key || el.dataset.goal || el.dataset.goalOk) toast("ドローンの移動中・爆発待ちです。少し待ってからもう一度");
     return;
   }
   if (el.matches(".brs-repick")) { openPicker(); return; }
@@ -1180,7 +1238,8 @@ function onClick(ev: Event): void {
     return;
   }
   if (el.dataset.key) { onCellTap(el.dataset.key); return; }
-  if (el.matches(".br-bomb-btn")) { placeBomb(); return; }
+  if (el.matches(".brs-ask-ok")) { placeBomb(); return; }
+  if (el.matches(".brs-ask-no")) { ui.selected = null; render(); return; }
   if (el.matches(".brs-end")) { ui.confirm = "end"; render(); return; }
   if (el.matches(".br-new")) { ui.confirm = "new"; render(); return; }
   if (el.matches(".br-wipe")) { ui.confirm = "wipe"; render(); return; }

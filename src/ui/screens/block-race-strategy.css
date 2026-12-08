@@ -126,12 +126,12 @@
 
 /* 盤面 */
 .brs-board-box { position: relative; margin-top: 8px; }
-.brs-board-box .br-board { margin: 0 auto; }
+.brs-board-frame { position: relative; width: 100%; margin: 0 auto; }
+.brs-board-frame .br-board { width: 100%; margin: 0; }
 .br-board.is-view { pointer-events: none; }
 .br-board.is-view .br-cell { display: block; }
 .br-cell.is-goal-ready::after { outline: 3px solid #FFD23F; outline-offset: -3px; animation: br-pulse 1s steps(2) infinite; }
 .brs-actions { margin-top: 8px; }
-.brs-actions .br-bomb-btn { margin-bottom: 6px; }
 .brs-cellinfo { margin: 0; font-size: 12px; color: var(--text-sub); }
 .brs-viewonly { margin: 8px 0 0; font-size: 12px; color: var(--text-sub); text-align: center; }
 
@@ -242,8 +242,8 @@
   .brs-scores { grid-template-columns: 1fr 1fr; grid-template-rows: auto auto; }
   .brs-sc.is-total { grid-column: 1 / -1; flex-direction: row; align-items: baseline; gap: 8px; }
   .brs-sc.is-total b { font-size: 30px; }
-  /* 盤面は画面の高さに合わせる（上部・得点・爆弾ボタンの分を引いた残り） */
-  .brs-board-box .br-board { width: min(100%, max(320px, calc(100dvh - 430px))); }
+  /* 盤面は画面の高さに合わせる（上部・得点・案内の分を引いた残り） */
+  .brs-board-frame { width: min(100%, max(320px, calc(100dvh - 400px))); }
   .brs-bottom { display: grid; grid-template-columns: 1fr 1.5fr 1fr; gap: 16px; align-items: start; }
   .brs-people-results { grid-template-columns: 1fr 1fr; }
   /* ゴールの案内は1段にまとめて、盤面を画面内に残す（詳しい注意は確認の画面で出す） */
@@ -283,7 +283,7 @@
   .brs-col > * { grid-column: 2; }
   /* 盤面：上の帯（約48px）と余白を引いた高さに合わせる */
   .brs-col > .brs-board-box { grid-column: 1; grid-row: 1 / span 5; margin-top: 0; }
-  .brs-board-box .br-board { width: min(calc(100dvh - 76px), 58vw); }
+  .brs-board-frame { width: min(calc(100dvh - 76px), 58vw); }
   .brs-stats { grid-template-columns: 1fr; margin-top: 0; }
   .brs-scores { grid-template-columns: 1fr 1fr 1.3fr; grid-template-rows: auto; }
   .brs-sc.is-total { grid-column: auto; flex-direction: column; gap: 0; }
@@ -292,7 +292,6 @@
   .brs-goal { margin-top: 0; }
   .brs-goal-body .brs-goal-hint { display: none; }
   .brs-actions, .brs-viewonly { margin-top: 0; }
-  .brs-actions .br-bomb-btn { min-height: 52px; }
 
   .brs-top { margin-top: 10px; }
   .brs-top-rules .brs-rule-extra { display: inline; }
@@ -345,3 +344,35 @@
 .brs-why-parts { margin: 0; font: 700 12px/1.5 ui-monospace, Menlo, monospace; color: var(--text-sub); }
 .brs-why-sub { margin: 8px 0 2px; font-size: 11px; font-weight: 800; color: var(--text-sub); }
 .brs-why-sub + ul { font-size: 12px; color: var(--text-sub); }
+
+/* ---- 爆弾を置く前の確認（盤面の上、選んだブロックのそばに出す） ---- */
+.brs-ask {
+  position: absolute; z-index: 6; width: min(272px, 94%);
+  transform: translateX(var(--ask-x, 0));
+  padding: 10px 12px 8px; border-radius: 12px; border: 2px solid var(--tc);
+  background: var(--surface); color: var(--text); font-size: 12px; line-height: 1.45;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .5);
+  animation: brs-ask-in .14s ease-out;
+}
+.brs-ask.is-ng { border-color: var(--line); }
+@keyframes brs-ask-in { from { opacity: 0; } }
+.brs-ask-title { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 800; margin-bottom: 6px; }
+.brs-ask-icon { width: 22px; height: 22px; flex: none; background-size: contain; background-repeat: no-repeat; image-rendering: pixelated; }
+.brs-ask-msg { margin: 0 0 8px; color: var(--text-sub); }
+.brs-ask-rows { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; align-items: baseline; }
+.brs-ask-rows dt { color: var(--text-sub); font-weight: 700; }
+.brs-ask-rows dd { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
+.brs-ask-rows b { font: 800 16px/1.2 ui-monospace, Menlo, monospace; }
+.brs-ask-rows b.is-minus { color: #FF7A59; }
+.brs-ask-rows b.is-plus { color: var(--tc); }
+.brs-ask-rows small, .brs-ask-sub, .brs-ask-note { color: var(--text-sub); font-size: 11px; }
+.brs-ask-sub { margin: 6px 0 0; }
+.brs-ask-flag { margin: 6px 0 0; padding: 3px 8px; border-radius: 6px; background: var(--surface-2); font-weight: 700; }
+.brs-ask-flag.is-goal { background: var(--tc); color: #fff; }
+.brs-ask-flag.is-warn { color: #FF7A59; }
+.brs-ask-btns { display: flex; gap: 8px; margin-top: 8px; }
+.brs-ask-btns .br-btn { flex: 1; min-height: 44px; }
+.brs-ask-ok { background: var(--tc); color: #fff; font-weight: 800; }
+.brs-ask-ok small { margin-left: 4px; font-weight: 600; opacity: .9; }
+.brs-ask-note { margin: 6px 0 0; text-align: center; }
+@media (prefers-reduced-motion: reduce) { .brs-ask { animation: none; } }

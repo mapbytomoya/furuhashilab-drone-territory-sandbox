@@ -22,8 +22,8 @@ export function strategyIntroPages(cfg: StrategyConfig = STRATEGY_CONFIG): Page[
       scene: base[1].scene,
     },
     {
-      title: "ブロックを2回タップで爆弾",
-      body: `点線で光るブロックをタップすると、ドローンがその隣へ移動します。<b>同じブロックをもう一度タップ</b>すると爆弾を置きます（盤面の下の「爆弾を置く」ボタンでも同じ）。爆風は上下左右に${n(cfg.bombRange)}マス広がり、当たったブロックが壊れます。使うポイントはレンガ${n(cfg.blockCost.brick)}pt・鉄板${n(cfg.blockCost.hard)}pt。石の壁は壊せません。`,
+      title: "タップして、確かめてから爆弾",
+      body: `点線で光るブロックをタップすると、ドローンがその隣へ移動し、そこに爆弾を置いたときの<b>使うポイント</b>と<b>増える得点</b>が出ます。「置く」で爆弾（同じブロックをもう一度タップしても置けます）。爆風は上下左右に${n(cfg.bombRange)}マス広がり、当たったブロックが壊れます。使うポイントはレンガ${n(cfg.blockCost.brick)}pt・鉄板${n(cfg.blockCost.hard)}pt。石の壁は壊せません。`,
       scene: base[2].scene,
     },
     {

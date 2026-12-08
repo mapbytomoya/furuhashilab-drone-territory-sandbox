@@ -167,7 +167,10 @@ export function gameChecks(g: GameSnapshot): CheckItem[] {
   out.push({
     group: "ゲーム", label: "いま爆弾を置けるか",
     level: g.bombOk ? "ok" : "ng",
-    detail: g.bombOk ? "置けます（「爆弾を置く」ボタン、またはドローンのいるマスをタップ）"
+    detail: g.bombOk
+      ? g.mode === "戦略版"
+        ? "置けます（光っているブロックをタップ → 出てくる確認で「置く」）"
+        : "置けます（「爆弾を置く」ボタン、またはドローンのいるマスをタップ）"
       : `置けません：${g.bombReason ?? "不明"}。${g.bombReasonCode ? tip[g.bombReasonCode] ?? "" : ""}`,
   });
   return out;

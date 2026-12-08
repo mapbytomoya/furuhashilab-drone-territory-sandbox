@@ -365,7 +365,7 @@ describe("画面（#/block-race-strategy）", () => {
     expect(document.querySelector(".brs-col-A .brs-legend")!.textContent).toContain("今使える15pt");
     (document.querySelector('.brs-col-A .br-cell[data-key="0,2"]') as HTMLElement).click();
     vi.advanceTimersByTime(2000);
-    (document.querySelector(".brs-col-A .br-bomb-btn:not([disabled])") as HTMLElement).click();
+    (document.querySelector(".brs-col-A .brs-ask-ok") as HTMLElement).click();
     vi.advanceTimersByTime(2000);
     const data = JSON.parse(localStorage.getItem(STRATEGY_STORAGE_KEY)!);
     expect(data.actions).toHaveLength(1);
@@ -406,7 +406,7 @@ describe("画面（#/block-race-strategy）", () => {
     (document.querySelector('[data-min="15"]') as HTMLElement).click();
     (document.querySelector('.brs-col-B .br-cell[data-key="0,2"]') as HTMLElement).click();
     vi.advanceTimersByTime(2000);
-    expect(document.querySelector(".brs-col-B .br-bomb-btn:not([disabled])")).not.toBeNull();
+    expect(document.querySelector(".brs-col-B .brs-ask-ok")).not.toBeNull();
   });
 
   it("ステージ終了まで進めると結果が出て、両チームの成績と勝敗の分かれ目を比べられる（デモの印つき）", () => {
@@ -550,35 +550,82 @@ describe("ゼミのメンバーの声を受けた改善", () => {
   });
   const actions = () => JSON.parse(localStorage.getItem(STRATEGY_STORAGE_KEY)!).actions as { kind?: string }[];
 
-  it("同じブロックを2回タップで爆弾を置ける（爆弾ボタンまでスクロールしなくてよい）", () => {
+  it("爆弾のボタンは無く、ブロックをタップすると、使うポイントと増える得点の確認が出る。「置く」で爆弾", () => {
+    vi.useFakeTimers();
+    screen.mount(document.body, ctx);
+    expect(document.querySelector(".br-bomb-btn")).toBeNull();
+    (document.querySelector('[data-min="15"]') as HTMLElement).click();
+    expect(document.querySelector(".brs-ask")).toBeNull();
+    (document.querySelector('.brs-col-A .br-cell[data-key="0,2"]') as HTMLElement).click();
+    vi.advanceTimersByTime(2000);
+    // ドローンが隣へ移動してから、盤面の上に確認が出る（まだ置かない）
+    const ask = document.querySelector(".brs-col-A .brs-ask") as HTMLElement;
+    expect(ask).not.toBeNull();
+    expect(actions()).toHaveLength(0);
+    expect(ask.textContent).toContain("ここに爆弾を置く？");
+    expect(ask.textContent).toContain("レンガ×1");
+    expect(ask.textContent).toContain("−5pt");
+    expect(ask.textContent).toContain("使用 0 → 5 / 120pt");
+    expect(ask.textContent).toContain("+10点"); // 50個で 500点 → 1個で 10点
+    expect(ask.textContent).toContain("Destruction 0 → 10");
+    expect(ask.textContent).toContain("1ptあたり +2.0点");
+    expect(ask.textContent).toMatch(/今ゴールなら TOTAL (\d+) → (\d+)/);
+    const [, before, after] = ask.textContent!.match(/今ゴールなら TOTAL (\d+) → (\d+)/)!;
+    expect(Number(after) - Number(before)).toBe(10);
+    (ask.querySelector(".brs-ask-ok") as HTMLElement).click();
+    vi.advanceTimersByTime(2000);
+    expect(actions()).toHaveLength(1);
+    expect(actions()[0].kind).toBe("bomb");
+    expect(document.querySelector(".brs-ask")).toBeNull();
+    expect(document.querySelector(".brs-col-A .brs-sc.is-total")!.textContent).toContain("10");
+  });
+
+  it("「やめる」で確認を閉じる。同じブロックをもう一度タップしても置ける", () => {
     vi.useFakeTimers();
     screen.mount(document.body, ctx);
     (document.querySelector('[data-min="15"]') as HTMLElement).click();
     const cell = () => document.querySelector('.brs-col-A .br-cell[data-key="0,2"]') as HTMLElement;
-    // 1回目：ドローンが隣へ移動するだけ。爆弾の印と「もう一度タップ」の案内が出る
     cell().click();
     vi.advanceTimersByTime(2000);
+    (document.querySelector(".brs-ask-no") as HTMLElement).click();
+    expect(document.querySelector(".brs-ask")).toBeNull();
     expect(actions()).toHaveLength(0);
+    // もう一度タップ → 確認、さらにもう一度 → 爆弾
+    cell().click();
+    expect(document.querySelector(".brs-ask")).not.toBeNull();
     expect(cell().classList.contains("is-armed")).toBe(true);
-    expect(cell().querySelector(".brs-arm")).not.toBeNull();
-    expect(document.querySelector(".br-toast")!.textContent).toContain("もう一度タップで爆弾");
-    // 2回目：爆弾を置く
     cell().click();
     vi.advanceTimersByTime(2000);
     expect(actions()).toHaveLength(1);
-    expect(actions()[0].kind).toBe("bomb");
   });
 
-  it("ポイントが足りないときは、2回タップしても爆弾は置かれない", () => {
+  it("ポイントが足りないときは、確認に理由と必要な飛行が出て、爆弾は置かれない", () => {
     vi.useFakeTimers();
     screen.mount(document.body, ctx);
     const cell = () => document.querySelector('.brs-col-A .br-cell[data-key="0,2"]') as HTMLElement;
     cell().click();
     vi.advanceTimersByTime(2000);
+    const ask = document.querySelector(".brs-ask.is-ng") as HTMLElement;
+    expect(ask.textContent).toContain("爆弾を置けません");
+    expect(ask.textContent).toContain("あと 5pt");
+    expect(ask.querySelector(".brs-ask-ok")).toBeNull();
     cell().click();
     vi.advanceTimersByTime(2000);
     expect(actions()).toHaveLength(0);
     expect(cell().classList.contains("is-armed")).toBe(false);
+  });
+
+  it("ゴールへの道が開く爆弾は、確認でそれを知らせる", () => {
+    vi.useFakeTimers();
+    const st = new StrategyStore(localStorage, STRATEGY_CONFIG);
+    for (let i = 0; i < 4; i++) st.addDemoFlight("a1", 30);
+    for (const k of PLAN.slice(0, -1)) st.addBomb("a1", owner("A"), k);
+    st.setDrone(owner("A"), PLAN[PLAN.length - 1]);
+    screen.mount(document.body, ctx);
+    // ドローンのマスをタップすると、その場所に置いたときの確認が出る
+    const at = PLAN[PLAN.length - 1];
+    (document.querySelector(`.brs-col-A .br-cell[data-key="${at}"]`) as HTMLElement).click();
+    expect(document.querySelector(".brs-ask")!.textContent).toContain("ゴールへの道が開く！");
   });
 
   it("画面下の「記録」「デモ用」は押すと開く（操作は最初から開く）。描き直しても開いたまま", () => {
