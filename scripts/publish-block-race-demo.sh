@@ -35,7 +35,8 @@ branch="$(git branch --show-current)"
 
 echo "ビルド中（base=/$repo/）…"
 rm -rf dist
-VITE_BASE_PATH="/$repo/" npm run build >/dev/null
+# VITE_BLOCK_RACE_DEMO=1：Block Race だけの公開版にする（ログインの要る陣取りの画面へは行かず、戦略版を開く）
+VITE_BASE_PATH="/$repo/" VITE_BLOCK_RACE_DEMO=1 npm run build >/dev/null
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

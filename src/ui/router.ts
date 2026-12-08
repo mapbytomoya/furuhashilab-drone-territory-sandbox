@@ -5,7 +5,8 @@
 // 各画面は src/ui/screens/<画面ID>.ts に置き、mount(root, ctx) と unmount() を持つ形にそろえる。
 // 純粋な判定（起動時の行き先・ハッシュ解析）は router-core.ts にある。
 import { getMe } from "../store/me";
-import { decideStartScreen, parseHash } from "./router-core";
+import { isPagesDemo } from "../block-race/env";
+import { decideStartScreen, pagesDemoRedirect, parseHash } from "./router-core";
 import type { ScreenId } from "./router-core";
 
 import * as intro from "./screens/intro";
@@ -74,6 +75,12 @@ export function startRouter(root: HTMLElement): void {
 
   function routeFromHash(): void {
     const id = parseHash(location.hash);
+    // Block Race だけの公開版：ログインの無い場所なので、陣取りの画面へは行かせず戦略版を開く
+    const demoTo = isPagesDemo() ? pagesDemoRedirect(id) : null;
+    if (demoTo) {
+      location.replace(`#/${demoTo}`);
+      return;
+    }
     if (!id) {
       // ハッシュが無い／不正なら、起動時の行き先に置き換える（履歴は増やさない）
       const start = decideStartScreen(getMe());

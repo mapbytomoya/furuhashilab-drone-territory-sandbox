@@ -7,6 +7,15 @@
 //   保存で止まっていた → 端末内保存が使えなければメモリに置いて遊べるようにし、その事実を記録する
 import { recordIssue } from "./diagnostics";
 
+/**
+ * Block Race だけの公開版（個人の fork の GitHub Pages）としてビルドしたか。
+ * 公開スクリプト（scripts/publish-block-race-demo.sh）が VITE_BLOCK_RACE_DEMO=1 を付けてビルドする。
+ * 通常の開発・Vercel のビルドでは付かないので、陣取りの動きは変わらない。
+ */
+export function isPagesDemo(): boolean {
+  return import.meta.env.VITE_BLOCK_RACE_DEMO === "1";
+}
+
 /** ランダムな ID。crypto.randomUUID が無い環境でも動く */
 export function newId(): string {
   const c = (globalThis as { crypto?: Crypto }).crypto;

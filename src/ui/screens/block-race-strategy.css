@@ -307,3 +307,41 @@
   .brs-tab { grid-template-columns: auto 1fr; }
   .brs-tab-total { text-align: right; }
 }
+
+/* ---- 同じブロックをもう一度タップで爆弾：選んだブロックに爆弾の印 ---- */
+.br-cell .brs-arm {
+  position: absolute; left: 50%; top: 50%; z-index: 3; width: 70%; aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  background-size: contain; background-repeat: no-repeat; background-position: center;
+  image-rendering: pixelated; pointer-events: none;
+  filter: drop-shadow(0 1px 0 rgba(0,0,0,.6));
+  animation: brs-arm .6s ease-in-out infinite alternate;
+}
+@keyframes brs-arm { to { transform: translate(-50%, -62%) scale(1.08); } }
+@media (prefers-reduced-motion: reduce) { .br-cell .brs-arm { animation: none; } }
+
+/* ---- 押すと開く欄（操作・記録・デモ用・個人の貢献・過去のステージ） ---- */
+.brs-fold-head {
+  display: flex; align-items: baseline; gap: 8px; width: 100%; min-height: 32px;
+  margin: 0; padding: 2px 0; border: 0; background: none; color: var(--text);
+  font: inherit; text-align: left; cursor: pointer;
+}
+.brs-fold-title { font-size: 13px; font-weight: 800; color: var(--text-sub); letter-spacing: .04em; white-space: nowrap; }
+.brs-fold-head small { flex: 1; min-width: 0; font-size: 11px; color: var(--text-sub); opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brs-fold-mark {
+  flex: none; width: 8px; height: 8px; margin-right: 4px; align-self: center;
+  border-right: 2px solid var(--text-sub); border-bottom: 2px solid var(--text-sub);
+  transform: rotate(45deg) translateY(-2px); transition: transform .15s;
+}
+.brs-fold-head[aria-expanded="true"] .brs-fold-mark { transform: rotate(-135deg) translateY(-2px); }
+.brs-fold-head[aria-expanded="false"] .brs-fold-title { color: var(--text); }
+.brs-fold-body { padding-top: 4px; }
+.brs-fold-head.is-small { min-height: 28px; margin-top: 10px; padding: 4px 8px; border-radius: 8px; background: var(--surface-2); }
+.brs-fold-head.is-small .brs-fold-title { font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .brs-fold-mark { transition: none; } }
+
+/* ---- 勝敗の分かれ目：決め手（Speed・Destruction の点差）と、飛行との関係を分ける ---- */
+.brs-why-head { margin: 0 0 2px; font-size: 14px; font-weight: 800; line-height: 1.45; color: var(--text); }
+.brs-why-parts { margin: 0; font: 700 12px/1.5 ui-monospace, Menlo, monospace; color: var(--text-sub); }
+.brs-why-sub { margin: 8px 0 2px; font-size: 11px; font-weight: 800; color: var(--text-sub); }
+.brs-why-sub + ul { font-size: 12px; color: var(--text-sub); }

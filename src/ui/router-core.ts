@@ -53,6 +53,18 @@ export function parseHash(hash: string): ScreenId | null {
   return (SCREEN_IDS as string[]).includes(id) ? (id as ScreenId) : null;
 }
 
+/** Block Race だけを試してもらう公開版（個人の fork の GitHub Pages）で開ける画面 */
+export const PAGES_DEMO_SCREENS: ScreenId[] = ["block-race", "block-race-strategy"];
+
+/**
+ * Block Race だけの公開版での行き先。そのまま開いてよければ null。
+ * 公開版にはログイン（GitHub）の仕組みが無いので、陣取りの画面（ログイン・オンボーディング・ホームなど）へは
+ * 行かせず、戦略版に置き換える（ログイン画面が出て「このページがよくわからない」という声があった）。
+ */
+export function pagesDemoRedirect(id: ScreenId | null): ScreenId | null {
+  return id && PAGES_DEMO_SCREENS.includes(id) ? null : "block-race-strategy";
+}
+
 /** ハッシュのクエリ（"?" 以降）を取り出す。画面のモード切り替え（例：name の変更用）に使う。 */
 export function parseHashQuery(hash: string): string {
   const q = hash.split("?")[1];

@@ -21,7 +21,11 @@ export function strategyIntroPages(cfg: StrategyConfig = STRATEGY_CONFIG): Page[
       body: `Team A も Team B も、まったく同じ盤面を1枚ずつ持ち、どちらも左上から中央の旗をめざします。相手の爆弾は自分の盤面に影響しません。1ステージは${n(days)}日間。`,
       scene: base[1].scene,
     },
-    base[2],
+    {
+      title: "ブロックを2回タップで爆弾",
+      body: `点線で光るブロックをタップすると、ドローンがその隣へ移動します。<b>同じブロックをもう一度タップ</b>すると爆弾を置きます（盤面の下の「爆弾を置く」ボタンでも同じ）。爆風は上下左右に${n(cfg.bombRange)}マス広がり、当たったブロックが壊れます。使うポイントはレンガ${n(cfg.blockCost.brick)}pt・鉄板${n(cfg.blockCost.hard)}pt。石の壁は壊せません。`,
+      scene: base[2].scene,
+    },
     {
       title: "使えるのは1ステージ " + cfg.spendCap + "pt まで",
       body: `飛んで稼いだポイントは何点でもためられますが、1ステージで爆弾に使える合計は${n(cfg.spendCap)}ptまで。ブロックから出たポイントを拾っても、この上限は増えません。爆弾は隣のブロックも巻き込むので、置く場所で使う量が変わります。`,

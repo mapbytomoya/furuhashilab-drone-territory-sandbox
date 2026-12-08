@@ -16,6 +16,8 @@ import { STRATEGY_STORAGE_KEY, StrategyStore } from "../src/block-race/strategy/
 import * as screen from "../src/ui/screens/block-race-strategy";
 import { STRATEGY_PREFS_KEY } from "../src/ui/screens/block-race-strategy-team";
 import * as menu from "../src/ui/screens/menu";
+import { isPagesDemo } from "../src/block-race/env";
+import { pagesDemoRedirect } from "../src/ui/router-core";
 import { joinTeam, reset as resetMe, setDisplayName } from "../src/store/me";
 
 // 決まった点数を確かめるテストでは、ドロップを切る
@@ -532,5 +534,105 @@ describe("自陣の選択と、相手の盤面は見るだけ", () => {
     (document.querySelector(".block-race-entry") as HTMLElement).click();
     expect(went).toEqual(["block-race-strategy", "block-race"]);
     menu.unmount();
+  });
+});
+
+describe("ゼミのメンバーの声を受けた改善", () => {
+  const ctx = { navigate: () => {}, back: () => {} };
+  beforeEach(() => {
+    localStorage.setItem(STRATEGY_PREFS_KEY, JSON.stringify({ team: "A", player: "a1", bothTeams: true }));
+  });
+  afterEach(() => {
+    screen.unmount();
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+    location.hash = "";
+  });
+  const actions = () => JSON.parse(localStorage.getItem(STRATEGY_STORAGE_KEY)!).actions as { kind?: string }[];
+
+  it("同じブロックを2回タップで爆弾を置ける（爆弾ボタンまでスクロールしなくてよい）", () => {
+    vi.useFakeTimers();
+    screen.mount(document.body, ctx);
+    (document.querySelector('[data-min="15"]') as HTMLElement).click();
+    const cell = () => document.querySelector('.brs-col-A .br-cell[data-key="0,2"]') as HTMLElement;
+    // 1回目：ドローンが隣へ移動するだけ。爆弾の印と「もう一度タップ」の案内が出る
+    cell().click();
+    vi.advanceTimersByTime(2000);
+    expect(actions()).toHaveLength(0);
+    expect(cell().classList.contains("is-armed")).toBe(true);
+    expect(cell().querySelector(".brs-arm")).not.toBeNull();
+    expect(document.querySelector(".br-toast")!.textContent).toContain("もう一度タップで爆弾");
+    // 2回目：爆弾を置く
+    cell().click();
+    vi.advanceTimersByTime(2000);
+    expect(actions()).toHaveLength(1);
+    expect(actions()[0].kind).toBe("bomb");
+  });
+
+  it("ポイントが足りないときは、2回タップしても爆弾は置かれない", () => {
+    vi.useFakeTimers();
+    screen.mount(document.body, ctx);
+    const cell = () => document.querySelector('.brs-col-A .br-cell[data-key="0,2"]') as HTMLElement;
+    cell().click();
+    vi.advanceTimersByTime(2000);
+    cell().click();
+    vi.advanceTimersByTime(2000);
+    expect(actions()).toHaveLength(0);
+    expect(cell().classList.contains("is-armed")).toBe(false);
+  });
+
+  it("画面下の「記録」「デモ用」は押すと開く（操作は最初から開く）。描き直しても開いたまま", () => {
+    vi.useFakeTimers();
+    screen.mount(document.body, ctx);
+    const body = (id: string) => document.querySelector(`[data-fold-body="${id}"]`) as HTMLElement;
+    const head = (id: string) => document.querySelector(`[data-fold="${id}"]`) as HTMLElement;
+    expect(body("operate").hidden).toBe(false);
+    expect(body("records").hidden).toBe(true);
+    expect(body("admin").hidden).toBe(true);
+    expect(head("records").getAttribute("aria-expanded")).toBe("false");
+    head("records").click();
+    expect(body("records").hidden).toBe(false);
+    expect(head("records").getAttribute("aria-expanded")).toBe("true");
+    // 飛行を記録して描き直しても、開いた欄は開いたまま
+    (document.querySelector('[data-min="15"]') as HTMLElement).click();
+    expect(body("records").hidden).toBe(false);
+    expect(body("admin").hidden).toBe(true);
+    head("operate").click();
+    expect(body("operate").hidden).toBe(true);
+  });
+
+  it("勝敗の分かれ目：決め手（Speed と Destruction の点差）と、飛行との関係を分けて書く", () => {
+    vi.useFakeTimers();
+    const st = new StrategyStore(localStorage, STRATEGY_CONFIG);
+    st.addDemoFlight("a1", 30);
+    st.addBomb("a1", owner("A"), "0,1");
+    screen.mount(document.body, ctx);
+    (document.querySelector(".brs-end") as HTMLElement).click();
+    (document.querySelector('[data-ok="end"]') as HTMLElement).click();
+    const why = document.querySelector(".br-win .brs-why") as HTMLElement;
+    expect(why.querySelector(".brs-why-head")!.textContent).toContain("決め手：壊した数（Destruction）");
+    expect(why.querySelector(".brs-why-parts")!.textContent).toMatch(/Team A から見た点差：Speed ±0 ＋ Destruction \+\d+ ＝ 合計 \+\d+点/);
+    expect(why.textContent).toContain("飛行時間は得点に直接は入りません");
+    expect(why.textContent).toContain("Team A の方が多く飛んだ");
+  });
+
+  it("公開版（fork の Pages）では、ログインの要る陣取りの画面へ行かず、戻るボタンはもう一方の Block Race を開く", () => {
+    expect(pagesDemoRedirect(null)).toBe("block-race-strategy");
+    expect(pagesDemoRedirect("intro")).toBe("block-race-strategy");
+    expect(pagesDemoRedirect("home")).toBe("block-race-strategy");
+    expect(pagesDemoRedirect("block-race")).toBeNull();
+    expect(pagesDemoRedirect("block-race-strategy")).toBeNull();
+    // 通常のビルド（開発・Vercel）では今までどおり陣取りへ戻る
+    expect(isPagesDemo()).toBe(false);
+    screen.mount(document.body, ctx);
+    expect(document.querySelector(".br-back")!.textContent).toContain("陣取り");
+    screen.unmount();
+    vi.stubEnv("VITE_BLOCK_RACE_DEMO", "1");
+    expect(isPagesDemo()).toBe(true);
+    screen.mount(document.body, ctx);
+    const back = document.querySelector(".br-back") as HTMLElement;
+    expect(back.textContent).toBe("従来版へ");
+    back.click();
+    expect(location.hash).toBe("#/block-race");
   });
 });

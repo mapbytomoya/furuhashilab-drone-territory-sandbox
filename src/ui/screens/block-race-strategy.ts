@@ -34,12 +34,16 @@ import "./block-race-strategy.css";
 import { introSeen, openIntro, resetIntroSeen, showLoading } from "./block-race-intro";
 import { STRATEGY_INTRO_SEEN_KEY, strategyIntroPages } from "./block-race-strategy-intro";
 import { recordIssue, startCapture, stopCapture } from "../../block-race/diagnostics";
+import { isPagesDemo } from "../../block-race/env";
 import type { GameSnapshot } from "./block-race-check";
 import { clearPrefs, loadPrefs, openTeamPicker, savePrefs } from "./block-race-strategy-team";
 import type { TeamPrefs } from "./block-race-strategy-team";
 import { openCheckPanel } from "./block-race-check";
 
 type RecordsTab = "result" | "people" | "log";
+
+/** 押すと開く欄（画面下の「操作」「記録」「デモ用」と、結果の中の「個人の貢献」「過去のステージ」） */
+type FoldId = "operate" | "records" | "admin" | "people" | "past";
 
 type UiState = {
   /** 自陣（最初に選んだ自分のチーム）。まだ選んでいなければ null */
@@ -59,6 +63,8 @@ type UiState = {
   confirm: "new" | "wipe" | "end" | null;
   /** 結果の画面をもう出したステージ（何度も出さないため） */
   resultShown: string | null;
+  /** 開いている欄（描き直しても開いたまま） */
+  open: Record<FoldId, boolean>;
 };
 
 let root: HTMLElement | null = null;
@@ -395,9 +401,13 @@ function renderBoard(t: TeamId): string {
       if (route.has(k)) cls.push("is-route");
       if (ready && tile.kind === "goal") cls.push("is-goal-ready");
       if (ui.selected === k) cls.push("is-selected");
+      // 選んだブロックが今の場所の爆弾で壊れるなら、もう一度タップで爆弾を置ける印を出す
+      const armed = ui.selected === k && bomb?.ok === true && willBreak.has(k);
+      if (armed) cls.push("is-armed");
       const cost = can !== undefined || willHit.has(k) ? `<span class="br-cost">${checkBreak(b.stage, r, { ...st, winner: null }, t, k).cost}</span>` : "";
-      const label = o ? `${cellLabel(k)} ${TEAM_LABEL[o.team]} の開拓路` : `${cellLabel(k)} ${tileName(tile)}`;
-      cells += `<button class="${cls.join(" ")}" data-key="${k}" style="${style}" aria-label="${label}">${cost}</button>`;
+      const arm = armed ? `<span class="brs-arm" style="background-image:${SPRITES.bomb[t]}"></span>` : "";
+      const label = o ? `${cellLabel(k)} ${TEAM_LABEL[o.team]} の開拓路` : `${cellLabel(k)} ${tileName(tile)}${armed ? "（もう一度タップで爆弾）" : ""}`;
+      cells += `<button class="${cls.join(" ")}" data-key="${k}" style="${style}" aria-label="${label}">${cost}${arm}</button>`;
     }
   }
   const droneEl = `<div class="br-drone br-drone-${t}${mine ? " is-mine" : ""}" style="${placeStyle(b, drone)};background-image:${SPRITES.drone[t]}" aria-hidden="true"></div>`;
@@ -516,7 +526,7 @@ function renderOperate(): string {
   } else {
     const bc = breakableCells(b.stage, r, asRaceState(b.state, false), t);
     if (bc.some((x) => x.affordable)) {
-      hint = `点線で光るブロックをタップ → ドローンが隣へ移動 → <b>爆弾</b>で壊す（今使える ${b.state.spendable}pt）。`;
+      hint = `点線で光るブロックをタップ → ドローンが隣へ移動 → <b>同じブロックをもう一度タップ</b>（または「爆弾を置く」）で壊す（今使える ${b.state.spendable}pt）。`;
     } else if (bc.length > 0) {
       const cheapest = Math.min(...bc.map((x) => checkBreak(b.stage, r, { ...asRaceState(b.state, false), winner: null }, t, x.key).cost));
       const short = cheapest - b.state.points;
@@ -529,8 +539,7 @@ function renderOperate(): string {
     ? `<p class="brs-home">自陣：<b class="br-team-${ui.home}">${TEAM_LABEL[ui.home]}</b>${ui.bothTeams ? "（デモ：両チームを操作できます）" : "（相手の盤面は見るだけ）"}
         <button class="br-btn brs-repick">チームを選び直す</button></p>`
     : "";
-  return `
-    <h2 class="brs-h">操作</h2>
+  return fold("operate", "操作", `${esc(nameOf(ui.player[t]))}（${TEAM_LABEL[t]}）・飛行の記録`, `
     ${homeLine}
     <div class="br-row"><span class="br-label">操作する人</span><div class="brs-people-wrap">${groups}</div></div>
     <div class="br-row"><span class="br-label">${esc(nameOf(ui.player[t]))} の飛行を記録</span>
@@ -538,7 +547,19 @@ function renderOperate(): string {
         <label class="br-btn br-file">ログファイル<small>複数可</small><input type="file" class="br-file-input" multiple hidden></label>
       </div>
     </div>
-    <p class="br-hint">${hint}</p>`;
+    <p class="br-hint">${hint}</p>`);
+}
+
+/** 押すと開く欄の見出し。中身は fold() で包む */
+function foldHead(id: FoldId, title: string, sub: string, small = false): string {
+  const on = ui.open[id];
+  return `<button class="brs-fold-head${small ? " is-small" : ""}" data-fold="${id}" aria-expanded="${on}">
+      <span class="brs-fold-title">${title}</span><small>${sub}</small><i class="brs-fold-mark" aria-hidden="true"></i>
+    </button>`;
+}
+
+function fold(id: FoldId, title: string, sub: string, body: string, small = false): string {
+  return `${foldHead(id, title, sub, small)}<div class="brs-fold-body" data-fold-body="${id}"${ui.open[id] ? "" : " hidden"}>${body}</div>`;
 }
 
 function emptyStats(): PlayerStats {
@@ -569,39 +590,69 @@ function teamFacts(run: StrategyRunView, t: TeamId) {
     cap: s.cap,
     perPt: s.spent > 0 ? s.broken / s.spent : 0,
     gained: s.earned + s.dropped,
+    earned: s.earned,
     minutes: ps.reduce((a, p) => a + p.flightMinutes, 0),
     flights: ps.reduce((a, p) => a + p.flights, 0),
   };
 }
 
-/** どこで差がついたかを文章で */
-function analysis(run: StrategyRunView): string[] {
+/**
+ * どこで差がついたか。
+ * 得点に入るのは Speed と Destruction だけなので、「決め手」はその2つの点差だけで言い切る。
+ * 飛行時間は得点に直接入らないため、「決め手」とは分けて「飛行との関係」として書く
+ * （混ぜると、早さで勝ったのか飛行量で勝ったのかが読み取りにくいという声があった）。
+ */
+type WhyText = { head: string; parts: string; flight: string[] };
+
+function analysis(run: StrategyRunView): WhyText {
   const A = teamFacts(run, "A");
   const B = teamFacts(run, "B");
-  const out: string[] = [];
-  const dS = A.speed - B.speed;
-  const dD = A.destruction - B.destruction;
-  const lead = (d: number) => (d > 0 ? "Team A" : "Team B");
-  const goalText = (f: typeof A, t: TeamId) => f.goalMs !== null ? `${TEAM_LABEL[t]} は開始から ${fmtSpan(f.goalMs)} でゴール` : `${TEAM_LABEL[t]} はゴールせず（Speed 0）`;
-  out.push(`Speed：${goalText(A, "A")}、${goalText(B, "B")}。${dS === 0 ? "差なし" : `${lead(dS)} が ${Math.abs(dS)}点 上回った`}`);
-  out.push(`Destruction：破壊数 A ${A.broken}個 / B ${B.broken}個。${dD === 0 ? "差なし" : `${lead(dD)} が ${Math.abs(dD)}点 上回った`}`);
-  out.push(`ポイントの使い方：1ptあたりの破壊 A ${A.perPt.toFixed(2)}個 / B ${B.perPt.toFixed(2)}個（使用 A ${A.spent}pt・B ${B.spent}pt）`);
+  const f = { A, B };
   const w = run.outcome.winner ?? (A.total === B.total ? null : A.total > B.total ? "A" : "B");
-  if (w) {
-    const dsw = w === "A" ? dS : -dS;
-    const ddw = w === "A" ? dD : -dD;
-    const why = dsw > 0 && ddw > 0 ? "Speed・Destruction の両方で上回った"
-      : dsw >= ddw ? `ゴールの早さ（Speed）の差が決め手。Destruction では ${ddw < 0 ? `${-ddw}点 負けていた` : "差がなかった"}`
-      : `壊した数（Destruction）の差が決め手。Speed では ${dsw < 0 ? `${-dsw}点 負けていた` : "差がなかった"}`;
-    out.push(`${run.outcome.final ? "勝因" : "今リードしている理由"}：${TEAM_LABEL[w]} は ${why}`);
-    const fw = w === "A" ? A : B;
-    const fl = w === "A" ? B : A;
-    if (fw.minutes < fl.minutes) out.push(`飛行時間は ${TEAM_LABEL[w]} の方が少ない（${fmtHM(fw.minutes)} 対 ${fmtHM(fl.minutes)}）。ポイントの使い方で飛行量の差を埋めた`);
-    else if (fw.minutes > fl.minutes) out.push(`飛行時間も ${TEAM_LABEL[w]} の方が多い（${fmtHM(fw.minutes)} 対 ${fmtHM(fl.minutes)}）`);
-  } else {
-    out.push("合計点が同じ（引き分け）");
+  const signed = (v: number) => (v > 0 ? `+${v}` : v < 0 ? `−${-v}` : "±0");
+  const label = run.outcome.final ? "決め手" : "今の差の決め手";
+  const flight = [
+    "飛行時間は得点に直接は入りません。飛んで得たポイントで爆弾を置けるので、壊せる数と、ゴールできる早さに効きます。",
+    `飛行 A ${fmtHM(A.minutes)}・B ${fmtHM(B.minutes)} → 飛行で獲得 A ${A.earned}pt・B ${B.earned}pt → 爆弾に使用 A ${A.spent}pt・B ${B.spent}pt`,
+  ];
+  if (!w) {
+    return {
+      head: `${label}：なし（合計点が同じで引き分け）`,
+      parts: `点差：Speed ${signed(A.speed - B.speed)} ／ Destruction ${signed(A.destruction - B.destruction)}（Team A から見た差）`,
+      flight,
+    };
   }
-  return out;
+  const l: TeamId = w === "A" ? "B" : "A";
+  const ds = f[w].speed - f[l].speed;
+  const dd = f[w].destruction - f[l].destruction;
+  const head = ds > 0 && dd > 0
+    ? `${label}：Speed と Destruction の両方。${TEAM_LABEL[w]} が両方で上回った`
+    : ds > 0
+      ? `${label}：ゴールの早さ（Speed）。${TEAM_LABEL[w]} が Speed で ${ds}点 上回った${dd < 0 ? `（壊した数では ${-dd}点 負けていた）` : ""}`
+      : `${label}：壊した数（Destruction）。${TEAM_LABEL[w]} が Destruction で ${dd}点 上回った${ds < 0 ? `（ゴールの早さでは ${-ds}点 負けていた）` : ""}`;
+  const parts = `${TEAM_LABEL[w]} から見た点差：Speed ${signed(ds)} ＋ Destruction ${signed(dd)} ＝ 合計 ${signed(ds + dd)}点`;
+  const fw = f[w];
+  const fl = f[l];
+  const perPt = `1ptあたりの破壊 A ${A.perPt.toFixed(2)}個・B ${B.perPt.toFixed(2)}個`;
+  if (fw.minutes > fl.minutes) {
+    flight.push(`${TEAM_LABEL[w]} の方が多く飛んだ。飛行量の差が、使えるポイントの差になって表れた`);
+  } else if (fw.minutes < fl.minutes) {
+    flight.push(`${TEAM_LABEL[w]} は飛行が少なかったのに勝った。ポイントの使い方（爆弾を置く場所・ゴールする時期）で上回った（${perPt}）`);
+  } else {
+    flight.push(`飛行時間は同じ。差はポイントの使い方（爆弾を置く場所・ゴールする時期）でついた（${perPt}）`);
+  }
+  return { head, parts, flight };
+}
+
+function renderWhy(w: WhyText): string {
+  return `
+    <div class="brs-why">
+      <div class="brs-why-title">勝敗の分かれ目</div>
+      <p class="brs-why-head">${esc(w.head)}</p>
+      <p class="brs-why-parts">${esc(w.parts)}</p>
+      <div class="brs-why-sub">飛行との関係（得点には直接入らない）</div>
+      <ul>${w.flight.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>
+    </div>`;
 }
 
 function renderComparison(run: StrategyRunView): string {
@@ -647,8 +698,8 @@ function renderComparison(run: StrategyRunView): string {
       <thead><tr><th></th>${TEAM_IDS.map((t) => `<th class="br-th-${t}">${TEAM_LABEL[t]}</th>`).join("")}</tr></thead>
       <tbody>${body}</tbody>
     </table>
-    <div class="brs-why"><div class="brs-why-title">勝敗の分かれ目</div><ul>${analysis(run).map((l) => `<li>${esc(l)}</li>`).join("")}</ul></div>
-    <div class="brs-people-results">${people}</div>`;
+    ${renderWhy(analysis(run))}
+    ${fold("people", "個人の貢献", "だれが飛んで、だれが壊したか", `<div class="brs-people-results">${people}</div>`, true)}`;
 }
 
 function renderRecords(): string {
@@ -659,12 +710,12 @@ function renderRecords(): string {
   let body = "";
   if (ui.tab === "result") {
     const past = view.past.length
-      ? `<div class="brs-why-title">過去のステージ</div><ul class="br-log">${view.past.map((r) => {
+      ? fold("past", "過去のステージ", `${view.past.length}件`, `<ul class="br-log">${view.past.map((r) => {
           const o = r.outcome;
           return `<li${o.winner ? ` class="br-li-${o.winner}"` : ""}><span>ステージ ${r.index}${r.run.demo_time ? "（デモ）" : ""}</span>
             <b>${o.winner ? `${TEAM_LABEL[o.winner]} 勝利` : "引き分け"}</b>
             <time>A ${o.totals.A}点（${r.boards.A.score.speed ?? 0}+${r.boards.A.score.destruction}） − B ${o.totals.B}点（${r.boards.B.score.speed ?? 0}+${r.boards.B.score.destruction}）</time></li>`;
-        }).join("")}</ul><p class="br-note">過去のステージは、そのステージを始めたときのルールで計算しています。</p>`
+        }).join("")}</ul><p class="br-note">過去のステージは、そのステージを始めたときのルールで計算しています。</p>`, true)
       : "";
     body = `<p class="br-note">${c.outcome.final ? "このステージの結果（確定）" : "このステージの途中経過（暫定。攻略中の Speed は合計に入れていません）"}</p>${renderComparison(c)}${past}`;
   } else if (ui.tab === "people") {
@@ -691,7 +742,8 @@ function renderRecords(): string {
     }).join("");
     body = items ? `<ul class="br-log">${items}</ul>` : `<p class="br-note">まだ記録がありません。飛行を記録してみてください。</p>`;
   }
-  return `<div class="br-tabs" role="group" aria-label="記録">${tabHtml}</div><div class="br-records-body">${body}</div>`;
+  return fold("records", "記録", "ステージの結果・個人の活動記録・操作履歴",
+    `<div class="br-tabs" role="group" aria-label="記録">${tabHtml}</div><div class="br-records-body">${body}</div>`);
 }
 
 function renderAdmin(): string {
@@ -713,8 +765,7 @@ function renderAdmin(): string {
       </div></div>
       <p class="br-note">デモで進めた時間：合計 ${Math.round(view.skippedHours)}時間。時間を進めたステージは「デモ（時間操作あり）」として記録し、実際の成績と区別します。</p>`
     : "";
-  return `
-    <h2 class="brs-h">デモ用</h2>
+  return fold("admin", "デモ用", "時間送り・両チームの操作・リセット・動作チェック", `
     ${skips}
     <label class="br-toggle"><input type="checkbox" class="br-route-toggle"${ui.showRoute ? " checked" : ""}> 最安ルートの目安を表示（白い点）</label>
     <label class="br-toggle"><input type="checkbox" class="brs-both-toggle"${ui.bothTeams ? " checked" : ""}> 1台で両チームを操作する（オフなら相手の盤面は見るだけ）</label>
@@ -723,7 +774,7 @@ function renderAdmin(): string {
       <button class="br-btn br-wipe">実験版をリセット</button>
       <button class="br-btn brc-open">動作チェック</button>
     </div>
-    ${confirm}`;
+    ${confirm}`);
 }
 
 function render(): void {
@@ -1024,6 +1075,12 @@ function onCellTap(k: CellKey): void {
     placeBomb();
     return;
   }
+  // 同じブロックを2回タップ：ドローンがもう隣にいれば、そのまま爆弾を置く
+  // （スマホで盤面の下の爆弾ボタンまでスクロールしなくてよいように）
+  if (ui.selected === k && bombWouldBreak(team, k)) {
+    placeBomb();
+    return;
+  }
   const path = walkPath(team, at, k);
   if (path) {
     ui.selected = null;
@@ -1034,10 +1091,33 @@ function onCellTap(k: CellKey): void {
   const c = checkBreak(b.stage, rules(), asRaceState(b.state, false), team, k);
   const spot = c.ok || c.reason === "insufficient_points" ? standingSpotFor(team, k) : null;
   if (spot && spot !== at) {
-    moveDrone(team, walkPath(team, at, spot) ?? []);
+    moveDrone(team, walkPath(team, at, spot) ?? [], () => armHint(team, k));
     return;
   }
   render();
+  armHint(team, k);
+}
+
+/** 今のドローンの場所に爆弾を置くと、ブロック k が壊れるか */
+function bombWouldBreak(team: TeamId, k: CellKey): boolean {
+  const bomb = checkStrategyBomb(board(team).state, rules(), ended(team), droneAt(team));
+  return bomb.ok && bomb.targets.some((h) => h.key === k);
+}
+
+/** ブロックを選んだあと：もう一度タップすれば爆弾を置けることを知らせる */
+function armHint(team: TeamId, k: CellKey): void {
+  if (ui.selected !== k || !bombWouldBreak(team, k)) return;
+  const bomb = checkStrategyBomb(board(team).state, rules(), ended(team), droneAt(team));
+  toast(`もう一度タップで爆弾（−${bomb.ok ? bomb.cost : 0}pt）。下の「爆弾を置く」でも OK`);
+}
+
+/** 欄を開く・閉じる。描き直さずにその場で切り替え、次に描き直しても同じ状態にする */
+function toggleFold(head: HTMLElement): void {
+  const id = head.dataset.fold as FoldId;
+  ui.open[id] = !ui.open[id];
+  head.setAttribute("aria-expanded", String(ui.open[id]));
+  const body = head.nextElementSibling as HTMLElement | null;
+  if (body?.dataset.foldBody === id) body.hidden = !ui.open[id];
 }
 
 function switchTeam(t: TeamId, player?: string): void {
@@ -1053,7 +1133,9 @@ function onClick(ev: Event): void {
   const el = target.closest("button, [data-ok]") as HTMLElement | null;
   if (!el || !root) return;
 
-  if (el.matches(".br-back")) { location.hash = "#/home"; return; }
+  // 公開版（ログインの無い Pages）では陣取りへ戻らず、もう一方の Block Race を開く
+  if (el.matches(".br-back")) { location.hash = el.dataset.to ? `#/${el.dataset.to}` : "#/home"; return; }
+  if (el.dataset.fold) { toggleFold(el); return; }
   if (el.matches(".br-howto")) { openIntro(root, () => {}, rules(), { pages: strategyIntroPages(rules()), seenKey: STRATEGY_INTRO_SEEN_KEY, label: "Block Race 戦略版の遊び方" }); return; }
   if (el.dataset.defer) { ui.goalDeferred[el.dataset.defer as TeamId] = true; winEl().hidden = true; render(); return; }
   if (el.matches(".br-win-close")) { winEl().hidden = true; return; }
@@ -1212,6 +1294,8 @@ export function mount(parent: HTMLElement, _ctx: RouterContext): void {
     tab: "result",
     confirm: null,
     resultShown: null,
+    // 操作だけ最初から開く。記録・デモ用は押したら開く（スマホで長くなりすぎないように）
+    open: { operate: true, records: false, admin: false, people: false, past: false },
   };
   if (prefs) {
     ui.home = prefs.team;
@@ -1227,7 +1311,9 @@ export function mount(parent: HTMLElement, _ctx: RouterContext): void {
   root.innerHTML = `
     <div class="brs-sticky">
       <header class="br-header">
-        <button class="br-back" aria-label="陣取りモードに戻る">‹ 陣取り</button>
+        ${isPagesDemo()
+          ? `<button class="br-back" data-to="block-race" aria-label="従来版の Block Race を開く">従来版へ</button>`
+          : `<button class="br-back" aria-label="陣取りモードに戻る">‹ 陣取り</button>`}
         <div class="br-title">BLOCK RACE <span class="br-badge">戦略版</span></div>
         <span class="br-stage"></span>
         <button class="br-howto" aria-label="遊び方を見る">？ 遊び方</button>

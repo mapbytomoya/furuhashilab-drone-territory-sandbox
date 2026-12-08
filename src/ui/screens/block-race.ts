@@ -24,6 +24,7 @@ import { fmtHM, fmtTimeJa, fmtDateJa } from "../format";
 import "../../block-race/block-race.css";
 import { introSeen, openIntro, resetIntroSeen, showLoading } from "./block-race-intro";
 import { recordIssue, startCapture, stopCapture } from "../../block-race/diagnostics";
+import { isPagesDemo } from "../../block-race/env";
 import { STORAGE_KEY } from "../../block-race/store";
 import type { GameSnapshot } from "./block-race-check";
 import { openCheckPanel } from "./block-race-check";
@@ -642,7 +643,8 @@ function onClick(ev: Event): void {
   const el = target.closest("button, [data-ok]") as HTMLElement | null;
   if (!el || !root) return;
 
-  if (el.matches(".br-back")) { location.hash = "#/home"; return; }
+  // 公開版（ログインの無い Pages）では陣取りへ戻らず、もう一方の Block Race を開く
+  if (el.matches(".br-back")) { location.hash = el.dataset.to ? `#/${el.dataset.to}` : "#/home"; return; }
   if (el.matches(".br-howto")) { openIntro(root, () => {}); return; }
   if (el.matches(".br-win-close")) { (root.querySelector(".br-win") as HTMLElement).hidden = true; return; }
   if (el.matches(".brc-open")) { openCheckPanel(root, snapshot); return; }
@@ -737,7 +739,9 @@ export function mount(parent: HTMLElement, _ctx: RouterContext): void {
   root.dataset.screen = "block-race";
   root.innerHTML = `
     <header class="br-header">
-      <button class="br-back" aria-label="陣取りモードに戻る">‹ 陣取り</button>
+      ${isPagesDemo()
+        ? `<button class="br-back" data-to="block-race-strategy" aria-label="戦略版の Block Race を開く">戦略版へ</button>`
+        : `<button class="br-back" aria-label="陣取りモードに戻る">‹ 陣取り</button>`}
       <div class="br-title">BLOCK RACE <span class="br-badge">実験版</span></div>
       <span class="br-stage"></span>
     </header>
